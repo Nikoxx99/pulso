@@ -5,7 +5,7 @@
 #   scripts/blood.sh site
 set -euo pipefail
 case "$(uname -s)" in MINGW*|MSYS*)
-  root="$(cd "$(dirname "$0")/.." && pwd)"
+  root="$(cygpath -u "$(cd "$(dirname "$0")/.." && pwd)")"
   win="/mnt${root}"
   exec env -i SYSTEMROOT="${SYSTEMROOT:-C:\\Windows}" MSYS_NO_PATHCONV=1 /c/Windows/System32/wsl.exe -d "${PULSO_WSL:-Ubuntu}" -- env PATH=/usr/local/bin:/usr/bin:/bin bash "$win/scripts/blood.sh" "$@" ;;
 esac
