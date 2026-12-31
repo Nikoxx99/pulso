@@ -13,7 +13,8 @@ src="$(cd "$(dirname "$0")/.." && pwd)"
 ws="${PULSO_BUILD:-$HOME/.cache/pulso-build}"
 mkdir -p "$ws/tree/target"
 export PATH="$HOME/.blood/bin:$PATH" BLOOD_CALLS=off
-rsync -a --delete --exclude=/node_modules --exclude=/work --exclude=/dist --exclude=/target --exclude=.git --exclude=.wrangler \
+# only one copy at a time when several commands start together
+flock "$ws/lock" rsync -a --delete --exclude=/node_modules --exclude=/work --exclude=/dist --exclude=/target --exclude=.git --exclude=.wrangler \
   --include='*/' --include='*.blood' --include='*.json' --include='*.js' --include='*.css' --include='public/**' --exclude='*' \
   "$src/" "$ws/tree/"
 cd "$ws/tree"

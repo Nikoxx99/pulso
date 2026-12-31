@@ -51,6 +51,12 @@ If the site sends a Content Security Policy, allow your Pulso address in `script
 pulso("signup", { plan: "pro", seats: 3 });
 ```
 
+If your code can run before the script loads, define this first and the calls wait for it:
+
+```js
+window.pulso ||= function () { (pulso.q ||= []).push(arguments); };
+```
+
 Properties show up under *details*. Do not put names, emails or anything that identifies a person in them.
 
 ### Campaigns

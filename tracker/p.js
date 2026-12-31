@@ -17,9 +17,12 @@
     send("v");
     ref = "";
   };
-  w.pulso = (name, props) => { if (path) send("e", "" + name, props); };
+  // Calls made before this file loaded wait in pulso.q.
+  const early = w.pulso?.q || [];
+  w.pulso = (name, props) => { if (path) send("e", "" + name, props); else early.push([name, props]); };
   const start = () => {
     view();
+    for (const a of early) w.pulso(...a);
     for (const m of ["pushState", "replaceState"]) {
       const f = history[m];
       history[m] = function () { f.apply(this, arguments); view(); };
