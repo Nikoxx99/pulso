@@ -1,6 +1,6 @@
 {
   "name": "pulso",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Self-hosted web analytics written in Blood and compiled to WebAssembly. No cookies, no personal data, one Cloudflare Worker and a D1 database.",
   "license": "MIT",
   "author": "Nicolás Echeverry <hola@nicodelatam.com> (https://nicodelatam.com)",
