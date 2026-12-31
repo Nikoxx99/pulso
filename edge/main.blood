@@ -53,6 +53,8 @@ priv fn page(r: web.WorkerReq) -> web.WorkerAction {
     h.push(web.Header.new("Cross-Origin-Opener-Policy", "same-origin"))
     h.push(web.Header.new("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()"))
     h.push(web.Header.new("Content-Security-Policy", CSP))
+    // no-transform keeps Cloudflare from adding its own analytics to the page.
+    h.push(web.Header.new("Cache-Control", "public, max-age=0, must-revalidate, no-transform"))
     web.WorkerAction.asset_with(move h, !r.canonical_host.is_empty() && r.host != r.canonical_host)
 }
 
