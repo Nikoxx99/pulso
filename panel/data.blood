@@ -1,0 +1,78 @@
+/// What the server answers. Same names as the public API.
+namespace pulso_panel
+
+@derive(std.Json)
+pub struct Row { name: str, visitors: i64, count: i64 }
+@derive(std.Json, Copy)
+pub struct Totals { visitors: i64, visits: i64, views: i64, bounces: i64, seconds: i64 }
+@derive(std.Json, Copy)
+pub struct Live { visitors: i64 }
+@derive(std.Json, Copy)
+pub struct First { ts: i64 }
+@derive(std.Json, Copy)
+pub struct Point { bucket: i64, visitors: i64, visits: i64, views: i64 }
+
+@derive(std.Json)
+pub struct Stats {
+    totals: Vec<Totals>
+    previous: Vec<Totals>
+    live: Vec<Live>
+    first: Vec<First>
+    series: Vec<Point>
+    pages: Vec<Row>
+    entries: Vec<Row>
+    exits: Vec<Row>
+    sources: Vec<Row>
+    referrers: Vec<Row>
+    campaigns: Vec<Row>
+    countries: Vec<Row>
+    devices: Vec<Row>
+    browsers: Vec<Row>
+    systems: Vec<Row>
+    events: Vec<Row>
+    details: Vec<Row>
+}
+
+@derive(std.Json)
+pub struct SiteRow { host: str, public: i64, visitors: i64, live: i64 }
+@derive(std.Json)
+pub struct SiteDay { host: str, bucket: i64, visitors: i64 }
+@derive(std.Json)
+pub struct Sites { sites: Vec<SiteRow>, days: Vec<SiteDay> }
+
+@derive(std.Json)
+pub struct Me { visitor: str, country: str, device: str, browser: str, os: str, source: str }
+
+pub fn Totals.zero() -> Totals { Totals { visitors: 0, visits: 0, views: 0, bounces: 0, seconds: 0 } }
+
+pub fn Stats.empty() -> Stats {
+    Stats {
+        totals: [], previous: [], live: [], first: [], series: [], pages: [], entries: [], exits: [], sources: [], referrers: [],
+        campaigns: [], countries: [], devices: [], browsers: [], systems: [], events: [], details: [],
+    }
+}
+
+/// The lists of each card, in the order of its tabs.
+pub fn Stats.list(s: Stats, card: u8, tab: u8) -> view Vec<Row> {
+    match (card, tab) {
+        (0, 0) => s.sources, (0, 1) => s.referrers, (0, _) => s.campaigns,
+        (1, 0) => s.pages, (1, 1) => s.entries, (1, _) => s.exits,
+        (2, _) => s.countries,
+        (3, 0) => s.browsers, (3, 1) => s.systems, (3, _) => s.devices,
+        (_, 0) => s.events, (_, _) => s.details,
+    }
+}
+
+/// Filter name of each list; empty when its rows cannot be filtered.
+pub fn filter_of(card: u8, tab: u8) -> str {
+    match (card, tab) {
+        (0, 0) => "source", (0, 1) => "referrer", (0, _) => "campaign",
+        (1, 0) => "page", (1, 1) => "entry", (1, _) => "exit",
+        (2, _) => "country",
+        (3, 0) => "browser", (3, 1) => "os", (3, _) => "device",
+        (_, 0) => "event", (_, _) => "",
+    }
+}
+
+pub const FILTERS: [str; 11] = ["page", "entry", "exit", "source", "referrer", "campaign", "country", "browser", "os", "device", "event"]
+pub fn is_filter(name: str) -> bool { for f in FILTERS { if f == name { return true } }; false }

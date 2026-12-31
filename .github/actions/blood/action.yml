@@ -1,0 +1,37 @@
+name: Set up the tools
+description: Blood, the wasm linker, Node and pnpm
+inputs:
+  version:
+    description: Blood version
+    default: "0.0.23"
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v6
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 24
+        cache: pnpm
+    - uses: actions/cache@v6
+      id: blood
+      with:
+        path: ~/.blood
+        key: blood-${{ inputs.version }}-linux-x86_64
+    - name: Install Blood
+      if: steps.blood.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        V: ${{ inputs.version }}
+      run: |
+        base="https://github.com/anomalyco/blood/releases/download/v$V"
+        pkg="blood-$V-linux-x86_64.tar.gz"
+        mkdir -p ~/.blood/bin "$RUNNER_TEMP/blood" && cd "$RUNNER_TEMP/blood"
+        curl -fsSLO --retry 3 "$base/$pkg"
+        curl -fsSLO --retry 3 "$base/SHA256SUMS.txt"
+        grep " \*\?$pkg\$" SHA256SUMS.txt | sha256sum -c -
+        tar xzf "$pkg" -C ~/.blood/bin
+    - name: Install the wasm linker
+      shell: bash
+      run: command -v wasm-ld || { sudo apt-get install -y -q lld && command -v wasm-ld; }
+    - run: pnpm install --frozen-lockfile
+      shell: bash

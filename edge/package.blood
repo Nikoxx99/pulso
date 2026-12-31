@@ -1,0 +1,10 @@
+/// Cloudflare Worker: receives visits, answers the panel and serves the static files.
+Package {
+    name: "pulso_edge"
+    src: "."
+    entry: "pulso_edge.root"
+    deps: [Dep { name: "web", caps: [] }]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bw_http_*"] }
+}

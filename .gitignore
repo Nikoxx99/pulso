@@ -1,0 +1,10 @@
+/dist/
+/target/
+/work/
+node_modules/
+.blood/
+.wrangler/
+.dev.vars
+/work-dev.log
+/my.wrangler.json
+/pulso.tar.gz

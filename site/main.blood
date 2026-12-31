@@ -1,0 +1,276 @@
+/// `site <out> [landing]`: without `landing` only the panel comes out, which is what a self-hosted copy needs.
+namespace pulso_site
+
+priv const SITE: str = "https://pulso.nicodelatam.com"
+priv const REPO: str = "https://github.com/Nikoxx99/pulso"
+priv const HEADERS: str = "/*\n  X-Content-Type-Options: nosniff\n  Strict-Transport-Security: max-age=31536000\n\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n\n/fonts/*\n  Cache-Control: public, max-age=31536000, immutable\n\n/p.js\n  Cache-Control: public, max-age=86400\n  Access-Control-Allow-Origin: *\n  Cross-Origin-Resource-Policy: cross-origin\n"
+
+priv struct Files { css: str, wasm: str }
+
+priv fn t(es: bool, en: str, sp: str) -> str { if es { sp.clone() } else { en.clone() } }
+
+priv fn ink(mut v: web.View<web.NoMsg>, id: str, f: str, seed: str, force: str) {
+    v.svg_el("filter") { v =>
+        v.id(id)
+        v.attr("x", "-8%")
+        v.attr("y", "-25%")
+        v.attr("width", "116%")
+        v.attr("height", "150%")
+        v.attr("color-interpolation-filters", "sRGB")
+        v.svg_el("feTurbulence") { v => v.attr("type", "fractalNoise"); v.attr("baseFrequency", f); v.attr("numOctaves", "2"); v.attr("seed", seed); v.attr("result", "n") }
+        v.svg_el("feDisplacementMap") { v => v.attr("in", "SourceGraphic"); v.attr("in2", "n"); v.attr("scale", force); v.attr("xChannelSelector", "R"); v.attr("yChannelSelector", "G") }
+    }
+}
+
+/// Worn edges for stamps, titles and underlines.
+priv fn inks(mut v: web.View<web.NoMsg>) {
+    v.svg("0 0 1 1") { v =>
+        v.class("inks")
+        v.aria_hidden()
+        ink(mut v, "ink-0", "0.025 0.0325", "3", "2.4")
+        ink(mut v, "ink-1", "0.055 0.085", "7", "3.6")
+        ink(mut v, "ink-2", "0.055 0.085", "19", "3.6")
+    }
+}
+
+priv fn stamp(mut v: web.View<web.NoMsg>, s: str) { v.span { v => v.class("word"); v.text(s) } }
+
+priv fn out_link(mut v: web.View<web.NoMsg>, href: str, s: str) { v.a(href) { v => v.text(s) } }
+
+priv fn code(mut v: web.View<web.NoMsg>, es: bool, s: str) {
+    v.div { v =>
+        v.class("snippet")
+        v.pre { v => v.code { v => v.text(s) } }
+        v.button { v => v.type_attr("button"); v.class("copy"); v.client_copy(s, t(es, "copied", "copiado")); v.text(t(es, "copy", "copiar")) }
+    }
+}
+
+priv fn island(mut v: web.View<web.NoMsg>, f: Files, name: str, es: bool, fallback: str) {
+    v.island_client_only<web.NoMsg>(
+        web.IslandSpec { name: name.clone(), src: f.wasm.clone(), trigger: .Visible, state: "$name|${t(es, "en", "es")}", class_name: "island-$name", entry: name.clone() },
+        { v => v.p { v => v.class("loading"); v.text(fallback) } },
+    )
+}
+
+priv fn landing(es: bool, f: Files) -> web.Document {
+    let v = web.View.new<web.NoMsg>()
+    inks(mut v)
+    v.header { v =>
+        v.class("top over")
+        v.div { v =>
+            v.class("corner")
+            v.a(if es { "/es/panel/" } else { "/panel/" }) { v => v.class("plain"); v.text("panel") }
+            v.div { v =>
+                v.class("langs")
+                v.a("/") { v => v.attr("hreflang", "en"); v.aria_label("English"); if !es { v.class("on"); v.aria("current", "page") }; v.text("EN") }
+                v.a("/es/") { v => v.attr("hreflang", "es"); v.aria_label("Español"); if es { v.class("on"); v.aria("current", "page") }; v.text("ES") }
+            }
+        }
+    }
+    v.main_el { v =>
+        v.class("landing")
+        v.section { v =>
+            v.class("hero")
+            v.div { v =>
+                v.class("name")
+                v.h1 { v => v.text("PULSO") }
+                v.svg("0 0 440 200") { v =>
+                    v.class("beat-line")
+                    v.attr("preserveAspectRatio", "none")
+                    v.aria_hidden()
+                    v.svg_path("M0 104h40l14 16 28-114 32 172 24-74h44l26-22 26 22h206")
+                }
+            }
+            v.p { v =>
+                v.class("lead")
+                if es {
+                    v.text("analítica web en ")
+                    stamp(mut v, "tu propio Cloudflare")
+                    v.text(". ")
+                    stamp(mut v, "sin cookies")
+                    v.text(", sin datos personales y con ")
+                    stamp(mut v, "una línea")
+                    v.text(" de código.")
+                } else {
+                    v.text("web analytics on ")
+                    stamp(mut v, "your own Cloudflare")
+                    v.text(". ")
+                    stamp(mut v, "no cookies")
+                    v.text(", no personal data, and ")
+                    stamp(mut v, "one line")
+                    v.text(" of code.")
+                }
+            }
+            v.div { v =>
+                v.class("start")
+                v.a("#install") { v =>
+                    v.class("stamp")
+                    v.span { v => v.text(t(es, "install it", "instalarlo")) }
+                    v.svg("0 0 24 24") { v => v.class("ic"); v.aria_hidden(); v.svg_path("M5 12h14M13 6l6 6-6 6") }
+                }
+                v.a(REPO) { v => v.text("GitHub ↗") }
+            }
+        }
+        v.section { v =>
+            v.class("try")
+            v.aria_label(t(es, "Panel de ejemplo", "Sample panel"))
+            island(mut v, f, "demo", es, t(es, "loading", "cargando"))
+            v.p { v => v.class("soft note"); v.text(t(es, "sample data. click any row to filter.", "datos de ejemplo. haz clic en cualquier fila para filtrar.")) }
+        }
+        v.section { v =>
+            v.class("pair")
+            v.div { v =>
+                v.h2 { v => v.text(t(es, "this is your visit", "esta es tu visita")) }
+                v.p { v => v.text(t(es, "all of it. the panel never learns who you are, so there is no banner asking for permission.", "completa. el panel nunca sabe quién eres, así que no hay un aviso pidiéndote permiso.")) }
+                v.p { v => v.class("soft"); v.text(t(es, "the code comes from mixing your address and browser with a random value that is deleted every day. tomorrow you are someone new.", "el código sale de mezclar tu dirección y tu navegador con un valor al azar que se borra cada día. mañana eres alguien nuevo.")) }
+            }
+            island(mut v, f, "visit", es, "")
+        }
+        v.section { v =>
+            v.class("pair")
+            v.div { v =>
+                v.h2 { v => v.text(t(es, "under one kilobyte", "menos de un kilobyte")) }
+                v.p { v => v.text(t(es, "that is what your page loads. your visitors do not wait for the statistics.", "eso es lo que carga tu página. tus visitantes no esperan por las estadísticas.")) }
+            }
+            v.div { v =>
+                code(mut v, es, "<script defer src=\"$SITE/p.js\"></script>")
+                v.p { v =>
+                    v.class("soft")
+                    v.text(t(es, "follows page changes in React, Next, Vue or plain HTML. a button is counted with ", "sigue los cambios de página en React, Next, Vue o HTML simple. un botón se cuenta con "))
+                    v.code { v => v.text(t(es, "data-pulso=\"signup\"", "data-pulso=\"registro\"")) }
+                    v.text(".")
+                }
+            }
+        }
+        v.section { v =>
+            v.class("pair")
+            v.id("install")
+            v.div { v =>
+                v.h2 { v => v.text(t(es, "install it", "instálalo")) }
+                v.p { v => v.text(t(es, "it runs on Cloudflare's free plan: one worker and one database in your account. the command creates both and asks for the domain.", "corre en el plan gratuito de Cloudflare: un worker y una base de datos en tu cuenta. el comando crea los dos y te pregunta el dominio.")) }
+                v.p { v => v.class("soft"); v.text(t(es, "you need Node 22 and pnpm.", "necesitas Node 22 y pnpm.")) }
+            }
+            v.div { v =>
+                code(mut v, es, "curl -L $REPO/releases/latest/download/pulso.tar.gz | tar xz\ncd pulso && pnpm install\npnpm run setup")
+                v.p { v => v.class("soft"); v.a("$REPO#readme") { v => v.text(t(es, "guide and API ↗", "guía y API ↗")) } }
+            }
+        }
+        v.section { v =>
+            v.class("pair")
+            v.div { v =>
+                v.h2 { v => v.text(t(es, "written in Blood", "escrito en Blood")) }
+            }
+            v.div { v =>
+                v.p { v =>
+                    v.text(t(es, "the worker, the database queries, the panel and this page are ", "el worker, las consultas, el panel y esta página son "))
+                    out_link(mut v, "https://blood-lang.org", "Blood")
+                    v.text(t(es, " compiled to WebAssembly. the numbers above are being counted by it, in your browser.", " compilado a WebAssembly. los números de arriba los está contando él, en tu navegador."))
+                }
+            }
+        }
+    }
+    v.footer { v =>
+        v.class("foot")
+        v.span { v => v.text(t(es, "by ", "de ")); out_link(mut v, if es { "https://nicodelatam.com" } else { "https://nicodelatam.com/en/" }, "Ni.CO") }
+        out_link(mut v, "mailto:hola@nicodelatam.com", "hola@nicodelatam.com")
+        out_link(mut v, "$REPO/blob/main/LICENSE", "MIT")
+        out_link(mut v, REPO, t(es, "source ↗", "código ↗"))
+    }
+    v.raw_html(web.SafeHtml.raw_trusted("<script defer src=\"/p.js\"></script>"))
+
+    let title = t(es, "Pulso: self-hosted web analytics without cookies", "Pulso: analítica web autohospedada y sin cookies")
+    let summary = t(es, "Open source web analytics that runs on your own Cloudflare account. No cookies, no personal data, a script under 1 KB. Written in Blood.", "Analítica web de código abierto que corre en tu propia cuenta de Cloudflare. Sin cookies, sin datos personales y un script de menos de 1 KB. Escrita en Blood.")
+    let url = if es { "$SITE/es/" } else { "$SITE/" }
+    let h = head(title, f)
+    h.description = summary.clone()
+    h.canonical = url.clone()
+    for (lang, href) in [("en", "/"), ("es", "/es/"), ("x-default", "/")] { h.links.push(web.LinkTag { rel: "alternate", href: "$SITE$href", hreflang: lang.clone() }) }
+    h.meta("twitter:card", "summary_large_image")
+    let card = if es { "$SITE/card-es.png" } else { "$SITE/card.png" }
+    h.og = web.OgMeta {
+        kind: "website", site_name: "Pulso", title: title.clone(), description: summary.clone(), locale: t(es, "en_US", "es_CO"), url: url.clone(),
+        image: card, image_width: "1200", image_height: "630", image_alt: t(es, "The word PULSO in red over a chart of visits", "La palabra PULSO en rojo sobre una gráfica de visitas"),
+    }
+    h.add_json_ld("{\"@context\":\"https://schema.org\",\"@type\":\"SoftwareApplication\",\"name\":\"Pulso\",\"url\":\"$url\",\"applicationCategory\":\"BusinessApplication\",\"applicationSubCategory\":\"Web analytics\",\"operatingSystem\":\"Cloudflare Workers\",\"inLanguage\":\"${t(es, "en", "es")}\",\"description\":\"$summary\",\"license\":\"https://opensource.org/licenses/MIT\",\"isAccessibleForFree\":true,\"offers\":{\"@type\":\"Offer\",\"price\":\"0\",\"priceCurrency\":\"USD\"},\"sameAs\":[\"$REPO\"],\"author\":{\"@type\":\"Organization\",\"name\":\"Ni.CO\",\"url\":\"https://nicodelatam.com\"}}")
+    let d = web.Document.from_view(move h, v)
+    d.lang = t(es, "en", "es")
+    d
+}
+
+priv fn head(title: str, f: Files) -> web.Head {
+    let h = web.Head.new(title.clone())
+    h.theme_color = "#0a0a0a"
+    h.links.push(web.LinkTag { rel: "icon", href: "/favicon.svg" })
+    h.links.push(web.LinkTag { rel: "apple-touch-icon", href: "/icon-180.png" })
+    h.preload_font("/fonts/openmono-kinky-400.woff2")
+    h.preload_font("/fonts/anton.woff2")
+    h.strict_csp = true
+    h.view_transitions = false
+    h.stylesheet(f.css)
+    move h
+}
+
+priv fn panel(es: bool, f: Files) -> web.Document {
+    let v = web.View.new<web.NoMsg>()
+    inks(mut v)
+    v.island_client_only<web.NoMsg>(
+        web.IslandSpec { name: "panel", src: f.wasm.clone(), trigger: .Load, state: t(es, "panel|en", "panel|es"), entry: "panel" },
+        { v => v.p { v => v.class("loading"); v.text(t(es, "loading", "cargando")) } },
+    )
+    let h = head(t(es, "Pulso panel", "Panel de Pulso"), f)
+    h.robots = "noindex"
+    h.links.push(web.LinkTag { rel: "preload", href: f.wasm.clone(), as_attr: "fetch", crossorigin: true })
+    let d = web.Document.from_view(move h, v)
+    d.lang = t(es, "en", "es")
+    d.in_sitemap = false
+    d
+}
+
+priv fn missing(f: Files) -> web.Document {
+    let v = web.View.new<web.NoMsg>()
+    inks(mut v)
+    v.main_el { v =>
+        v.class("missing")
+        v.h1 { v => v.text("404") }
+        v.p { v => v.text("there is nothing at this address. "); v.a("/") { v => v.text("go to the start") } }
+    }
+    let h = head("Page not found", f)
+    h.robots = "noindex"
+    let d = web.Document.from_view(move h, v)
+    d.lang = "en"
+    d.in_sitemap = false
+    d
+}
+
+priv const LLMS: str = "# Pulso\n\n> Open source, self-hosted web analytics. It runs on one Cloudflare Worker and one D1 database in your own account, uses no cookies and stores no personal data. Written in Blood and compiled to WebAssembly. MIT license.\n\n- Tracker: `<script defer src=\"https://YOUR-PULSO/p.js\"></script>`, about 0.6 KB compressed. Follows client-side navigation.\n- Events: `data-pulso=\"signup\"` on an element, or `pulso(\"signup\", { plan: \"pro\" })`.\n- Reports: visitors, visits, page views, sources, campaigns, pages, countries, devices and events, with filters. English and Spanish.\n- API: `GET /api/stats?site=example.com` with `Authorization: Bearer <key>`.\n\n## Links\n\n- [Install guide and API](https://github.com/Nikoxx99/pulso#readme)\n- [Source](https://github.com/Nikoxx99/pulso)\n- [Español](https://pulso.nicodelatam.com/es/)\n"
+
+priv fn build() -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let a = std.os.args()
+    let out = if a.len() > 0u64 { a[0].clone() } else { "target/dist" }
+    let full = a.len() > 1u64 && a[1] == "landing"
+    let s = web_build.Site.new(out)
+    s.origin = SITE
+    s.public_dir = "site/public"
+    s.emit_cf_headers = false
+    s.add_raw("_headers", HEADERS)
+    s.runtime_file = "target/js/blood-dom.js"
+    s.add_raw_file("p.js", "target/js/p.js")?
+    let f = Files { css: s.add_asset("pulso.css", "site/pulso.css")?, wasm: s.add_asset("panel.wasm", "target/panel.wasm")? }
+    if full {
+        s.add_page("/", landing(false, f))
+        s.add_page("/es/", landing(true, f))
+        s.add_raw("llms.txt", LLMS)
+    }
+    s.add_page("/panel/", panel(false, f))
+    s.add_page("/es/panel/", panel(true, f))
+    s.add_page("/404.html", missing(f))
+    let r = s.build()?
+    std.sys.Stdio.write_out(r.format_table())?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let ok = try { build()?; true } catch { e => { std.sys.Stdio.eprintln("the site was not built: $e"); false } }
+        if ok { 0u8 } else { 1u8 }
+    }
+}

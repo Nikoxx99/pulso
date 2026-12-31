@@ -1,0 +1,230 @@
+/// Routes. A request runs in steps: each database query suspends it and the next step gets the rows.
+namespace pulso_edge
+
+priv const CSP: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
+priv struct Con {
+    priv r: web.WorkerReq
+    /// What a step leaves for the next one.
+    priv kept: str
+    priv last: str
+}
+
+@derive(std.Json)
+priv struct Site { id: i64, public: i64 }
+@derive(std.Json)
+priv struct One { ok: i64 }
+@derive(std.Json)
+priv struct Access { site: Vec<Site>, session: Vec<One> }
+@derive(std.Json)
+priv struct Typed { key: str }
+@derive(std.Json)
+priv struct Change { host: str, public: bool }
+@derive(std.Json)
+priv struct TokenRow { token: str }
+@derive(std.Json)
+priv struct Tokens { token: Vec<TokenRow> }
+
+priv fn headers(kind: str) -> Vec<web.Header> {
+    let h: Vec<web.Header> = []
+    h.push(web.Header.new("content-type", kind))
+    h.push(web.Header.new("cache-control", "no-store"))
+    h.push(web.Header.new("x-content-type-options", "nosniff"))
+    move h
+}
+
+pub fn json(status: u16, body: str) -> web.WorkerAction {
+    web.WorkerAction.Reply { status, headers: headers("application/json; charset=utf-8"), body: body.clone() }
+}
+
+priv fn problem(status: u16, code: str) -> web.WorkerAction { json(status, "{\"error\":${quote(code)}}") }
+
+priv fn page(r: web.WorkerReq) -> web.WorkerAction {
+    if r.path == "/index.html" { return web.WorkerAction.redirect(301u16, "/") }
+    // A self-hosted copy has no landing: its address opens the panel.
+    if trusted(r, "x-pulso-landing").is_empty() {
+        if r.path == "/" { return web.WorkerAction.redirect(302u16, "/panel/") }
+        if r.path == "/es" || r.path == "/es/" { return web.WorkerAction.redirect(302u16, "/es/panel/") }
+    }
+    let h: Vec<web.Header> = []
+    h.push(web.Header.new("X-Content-Type-Options", "nosniff"))
+    h.push(web.Header.new("Referrer-Policy", "strict-origin-when-cross-origin"))
+    h.push(web.Header.new("Strict-Transport-Security", "max-age=31536000"))
+    h.push(web.Header.new("Cross-Origin-Opener-Policy", "same-origin"))
+    h.push(web.Header.new("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()"))
+    h.push(web.Header.new("Content-Security-Policy", CSP))
+    web.WorkerAction.asset_with(move h, !r.canonical_host.is_empty() && r.host != r.canonical_host)
+}
+
+priv fn access_query(r: web.WorkerReq, host: str) -> web.WorkerAction {
+    let b = Batch.new()
+    b.add("site", "SELECT id, public FROM sites WHERE host=?1", [host.clone()])
+    b.add("session", "SELECT 1 ok FROM sessions WHERE token=?1 AND expires>${now_of(r)}", [session_of(r)])
+    b.query(1u32, 0u32)
+}
+
+/// `(owner, site id, site is public)`
+priv fn access_of(r: web.WorkerReq, body: str) -> (bool, i64, bool) {
+    let a = try { std.json.decode<Access>(body)? } catch { _ => return (false, 0, false) }
+    let owner = has_key(r) || a.session.len() > 0u64
+    if a.site.len() == 0u64 { (owner, 0, false) } else { (owner, a.site[0].id, a.site[0].public == 1) }
+}
+
+priv fn collect(r: web.WorkerReq, step: u32, body: str) -> web.WorkerAction {
+    if is_bot(r.header("user-agent") ?? "") { return web.WorkerAction.text(202u16, "") }
+    let .Some(b) = beat_of(r) else { return web.WorkerAction.text(400u16, "bad beat") }
+    match step {
+        0u32 => keys_query(b.h, now_of(r), 1u32),
+        1u32 => {
+            let .Some(k) = keys_of(body) else { return web.WorkerAction.text(503u16, "") }
+            if k.0 == 0 { return web.WorkerAction.text(404u16, "site not registered") }
+            store(r, b, k.0, k.1, 2u32)
+        }
+        _ => web.WorkerAction.text(202u16, ""),
+    }
+}
+
+/// What a page view from this browser would store. The landing shows it to whoever is reading.
+priv fn me(r: web.WorkerReq, step: u32, body: str) -> web.WorkerAction {
+    let host = host_of(r.host)
+    if step == 0u32 { return keys_query(host, now_of(r), 1u32) }
+    let .Some(k) = keys_of(body) else { return problem(503u16, "database") }
+    let c = client_of(r.header("user-agent") ?? "", int(param(r.query, "w")).to_u32())
+    let (source, _) = referral(param(r.query, "r"), host)
+    json(200u16, "{\"visitor\":${quote(visitor_of(r, k.0, k.1))},\"country\":${quote(country_of(r))},\"device\":${quote(c.device)},\"browser\":${quote(c.browser)},\"os\":${quote(c.os)},\"source\":${quote(source)}}")
+}
+
+priv fn login(mut c: Con, step: u32, body: str) -> web.WorkerAction {
+    if !same_origin(c.r) { return problem(403u16, "origin") }
+    if trusted(c.r, "x-pulso-key").is_empty() { return problem(503u16, "no-key") }
+    match step {
+        0u32 => {
+            let t = try { std.json.decode<Typed>(c.r.body)? } catch { _ => return problem(400u16, "body") }
+            if !key_is(c.r, t.key) { return problem(401u16, "key") }
+            let b = Batch.new()
+            b.add("token", "SELECT lower(hex(randomblob(32))) token", [])
+            b.query(1u32, 0u32)
+        }
+        1u32 => {
+            let t = try { std.json.decode<Tokens>(body)? } catch { _ => return problem(503u16, "database") }
+            c.kept = t.token[0].token.clone()
+            open_session(c.kept, now_of(c.r), 2u32)
+        }
+        _ => {
+            let h = headers("application/json; charset=utf-8")
+            h.push(cookie(c.kept))
+            web.WorkerAction.Reply { status: 200u16, headers: move h, body: "{\"ok\":true}" }
+        }
+    }
+}
+
+priv fn logout(r: web.WorkerReq, step: u32) -> web.WorkerAction {
+    if !same_origin(r) { return problem(403u16, "origin") }
+    if step == 0u32 {
+        let b = Batch.new()
+        b.add("close", "DELETE FROM sessions WHERE token=?1", [session_of(r)])
+        return b.query(1u32, 0u32)
+    }
+    let h = headers("application/json; charset=utf-8")
+    h.push(cookie(""))
+    web.WorkerAction.Reply { status: 200u16, headers: move h, body: "{\"ok\":true}" }
+}
+
+priv fn stats(r: web.WorkerReq, step: u32, body: str) -> web.WorkerAction {
+    if step == 0u32 { return access_query(r, host_of(param(r.query, "site"))) }
+    if step == 1u32 {
+        let (owner, id, open) = access_of(r, body)
+        if !owner && !open { return problem(401u16, "login") }
+        if id == 0 { return problem(404u16, "site") }
+        return stats_query(Range.parse(r.query, now_of(r)), id, now_of(r), 2u32)
+    }
+    json(200u16, body)
+}
+
+/// Lists the sites, or adds, updates and deletes one.
+priv fn sites(r: web.WorkerReq, step: u32, body: str) -> web.WorkerAction {
+    let write = r.method == "POST"
+    if write && !same_origin(r) { return problem(403u16, "origin") }
+    if step == 0u32 { return access_query(r, "") }
+    if step == 2u32 { return json(200u16, if write { "{\"ok\":true}" } else { body }) }
+    let (owner, _, _) = access_of(r, body)
+    if !owner { return problem(401u16, "login") }
+    if !write { return sites_query(now_of(r), int(param(r.query, "offset")), 2u32) }
+    let c = try { std.json.decode<Change>(r.body)? } catch { _ => return problem(400u16, "body") }
+    let host = host_of(c.host)
+    if host.is_empty() { return problem(422u16, "host") }
+    let b = Batch.new()
+    let open: i64 = if c.public { 1 } else { 0 }
+    match r.path {
+        "/api/sites/add" => b.add("add", "INSERT INTO sites (host, public, created) VALUES (?1, $open, ${now_of(r)}) ON CONFLICT (host) DO NOTHING", [host.clone()]),
+        "/api/sites/update" => b.add("update", "UPDATE sites SET public=$open WHERE host=?1", [host.clone()]),
+        _ => {
+            b.add("hits", "DELETE FROM hits WHERE site=(SELECT id FROM sites WHERE host=?1)", [host.clone()])
+            b.add("visits", "DELETE FROM visits WHERE site=(SELECT id FROM sites WHERE host=?1)", [host.clone()])
+            b.add("site", "DELETE FROM sites WHERE host=?1", [host.clone()])
+        }
+    }
+    b.query(2u32, 0u32)
+}
+
+priv fn step(mut c: Con, n: u32, status: u32, body: str) -> web.WorkerAction {
+    if n > 0u32 && status == 0u32 { return problem(503u16, "database") }
+    let get = c.r.method == "GET" || c.r.method == "HEAD"
+    let post = c.r.method == "POST"
+    match c.r.path {
+        "/b" if post => collect(c.r, n, body),
+        "/api/me" if get => me(c.r, n, body),
+        "/api/login" if post => login(mut c, n, body),
+        "/api/logout" if post => logout(c.r, n),
+        "/api/stats" if get => stats(c.r, n, body),
+        "/api/sites" if get => sites(c.r, n, body),
+        "/api/sites/add" | "/api/sites/update" | "/api/sites/delete" if post => sites(c.r, n, body),
+        _ => if c.r.path.starts_with("/api/") { problem(404u16, "route") }
+            else if !get { problem(405u16, "method") }
+            else { page(c.r) },
+    }
+}
+
+priv fn write(s: str, mut out: [u8]) -> u32 {
+    let n = s.len()
+    if out.len() >= n { for i in 0u64..n { out[i] = s.byte(i) } }
+    n.to_u32()
+}
+
+@export("bw_http_start")
+pub fn bw_http_start(b: [u8]) -> u64 { std.hot.box_new(Con { r: web.WorkerReq.parse(std.text.from_utf8_lossy(b)), kept: "", last: "" }) }
+
+@export("bw_http_resume")
+pub fn bw_http_resume(id: u64, req: u32, status: u32, body: [u8], mut out: [u8]) -> u32 {
+    let .Some(c) = std.hot.try_box_take<Con>(id) else { return 0u32 }
+    let e = web.WorkerAction.encode(step(mut c, req, status, std.text.from_utf8_lossy(body)))
+    let n = write(e, mut out)
+    c.last = e
+    let _ = std.hot.try_box_put<Con>(id, move c)
+    n
+}
+
+@export("bw_http_flush")
+pub fn bw_http_flush(id: u64, mut out: [u8]) -> u32 {
+    let .Some(c) = std.hot.try_box_take<Con>(id) else { return 0u32 }
+    let n = write(c.last, mut out)
+    let _ = std.hot.try_box_put<Con>(id, move c)
+    n
+}
+
+@export("bw_http_close")
+pub fn bw_http_close(id: u64) -> u32 { if std.hot.try_box_drop<Con>(id) { 1u32 } else { 0u32 } }
+
+/// Keeps the exports in the module: the compiler drops what the root cannot reach.
+@export("bw_http_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4257_4f50u32 {
+        let none: [u8; 1] = [0u8]
+        let out: [u8; 2048] = [0u8; 2048]
+        let h = bw_http_start(none)
+        let _ = bw_http_resume(h, 0u32, 0u32, none, mut out)
+        let _ = bw_http_flush(h, mut out)
+        let _ = bw_http_close(h)
+    }
+    0x4257_4f50u32
+}

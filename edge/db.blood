@@ -1,0 +1,24 @@
+/// Named SQL statements for one D1 transaction. Text always travels as a bound parameter.
+namespace pulso_edge
+
+pub struct Batch { json: str }
+
+pub fn Batch.new() -> Batch { Batch { json: "" } }
+
+/// `?1` in `sql` is the first of `params`.
+pub fn Batch.add(mut b: Batch, name: str, sql: str, params: [str]) {
+    b.json.push(if b.json.is_empty() { "{" } else { "," })
+    b.json.push("${quote(name)}:{\"q\":${quote(sql)},\"p\":[")
+    for i in 0u64..params.len() {
+        if i > 0u64 { b.json.push(",") }
+        b.json.push(quote(params[i]))
+    }
+    b.json.push("]}")
+}
+
+pub fn Batch.query(b: Batch, step: u32, ttl: u32) -> web.WorkerAction {
+    web.WorkerAction.Query { req_id: step, sql: "${b.json}}", cache_ttl_s: ttl }
+}
+
+/// Numbers from the host or already parsed go into the statement as digits.
+pub fn int(s: str) -> i64 { std.num.parse_i64(s) ?? 0 }

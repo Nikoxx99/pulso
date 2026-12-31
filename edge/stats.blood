@@ -1,0 +1,89 @@
+/// `GET /api/stats`: everything the panel shows for one site and period, in one transaction.
+namespace pulso_edge
+
+pub struct Range { from: i64, to: i64, offset: i64, by: str, filters: str }
+
+priv const DAY: i64 = 86400
+
+/// Which columns of a visit can be filtered. `page` and `event` look inside the visit.
+priv const COLUMNS: [str; 10] = ["entry", "exit", "source", "referrer", "medium", "campaign", "country", "device", "browser", "os"]
+
+/// `from` and `to` in epoch seconds, `offset` in minutes east of UTC, `by` hour, day or month.
+pub fn Range.parse(query: str, now: i64) -> Range {
+    let to = int(param(query, "to"))
+    if to <= 0 || to > now + DAY { to = now + 1 }
+    let from = int(param(query, "from"))
+    if from <= 0 || from >= to { from = to - 30 * DAY }
+    if to - from > 800 * DAY { from = to - 800 * DAY }
+    let offset = int(param(query, "offset"))
+    if offset < -900 || offset > 900 { offset = 0 }
+    let by = param(query, "by")
+    if by != "hour" && by != "month" { by = "day" }
+    if by == "hour" && to - from > 8 * DAY { by = "day" }
+    Range { from, to, offset: offset * 60, by, filters: query.clone() }
+}
+
+/// Number of the hour, day or month in local time. Months count from year 0.
+priv fn bucket(r: Range) -> str {
+    let t = "(v.start+(${r.offset}))"
+    match r.by {
+        "hour" => "$t/3600",
+        "month" => "CAST(strftime('%Y',$t,'unixepoch') AS INTEGER)*12+CAST(strftime('%m',$t,'unixepoch') AS INTEGER)-1",
+        _ => "$t/86400",
+    }
+}
+
+pub fn stats_query(r: Range, site: i64, now: i64, step: u32) -> web.WorkerAction {
+    let p: Vec<str> = []
+    let extra = ""
+    for c in COLUMNS {
+        if has_param(r.filters, c) {
+            p.push(param(r.filters, c))
+            extra.push(" AND v.$c=?${p.len()}")
+        }
+    }
+    for k in ["page", "event"] {
+        if has_param(r.filters, k) {
+            p.push(param(r.filters, k))
+            let inside = if k == "page" { "h2.name='' AND h2.path=?${p.len()}" } else { "h2.name=?${p.len()}" }
+            extra.push(" AND v.id IN (SELECT h2.visit FROM hits h2 WHERE h2.site=$site AND h2.ts>=${r.from} AND $inside)")
+        }
+    }
+    let during = "v.site=$site AND v.start>=${r.from} AND v.start<${r.to}$extra"
+    // Whole days back, so today until 3 pm is compared with yesterday until 3 pm.
+    let shift = (r.to - r.from + DAY - 1) / DAY * DAY
+    let earlier = "v.site=$site AND v.start>=${r.from - shift} AND v.start<${r.to - shift}$extra"
+    let hits = "FROM hits h JOIN visits v ON v.id=h.visit WHERE h.site=$site AND h.ts>=${r.from} AND $during"
+    let sums = "SELECT COUNT(DISTINCT v.visitor) visitors, COUNT(*) visits, COALESCE(SUM(v.views),0) views, COALESCE(SUM(v.views<2 AND v.events=0),0) bounces, COALESCE(SUM(v.last-v.start),0) seconds FROM visits v WHERE"
+
+    let b = Batch.new()
+    b.add("totals", "$sums $during", p)
+    b.add("previous", "$sums $earlier", p)
+    b.add("live", "SELECT COUNT(DISTINCT v.visitor) visitors FROM visits v WHERE v.site=$site AND v.start>${now - DAY} AND v.last>${now - 300}", [])
+    b.add("first", "SELECT COALESCE(MIN(start),0) ts FROM visits WHERE site=$site", [])
+    b.add("series", "SELECT ${bucket(r)} bucket, COUNT(DISTINCT v.visitor) visitors, COUNT(*) visits, SUM(v.views) views FROM visits v WHERE $during GROUP BY 1 ORDER BY 1", p)
+    b.add("pages", "SELECT h.path name, COUNT(DISTINCT v.visitor) visitors, COUNT(*) count $hits AND h.name='' GROUP BY 1 ORDER BY 2 DESC, 3 DESC LIMIT 100", p)
+    for (name, c) in [("entries", "entry"), ("exits", "exit"), ("sources", "source"), ("referrers", "referrer"), ("campaigns", "campaign"), ("countries", "country"), ("devices", "device"), ("browsers", "browser"), ("systems", "os")] {
+        // An empty source is a direct visit; an empty campaign is just missing.
+        let skip = if c == "referrer" || c == "campaign" { " AND v.$c<>''" } else { "" }
+        b.add(name, "SELECT v.$c name, COUNT(DISTINCT v.visitor) visitors, COUNT(*) count FROM visits v WHERE $during$skip GROUP BY 1 ORDER BY 2 DESC, 3 DESC LIMIT 100", p)
+    }
+    b.add("events", "SELECT h.name name, COUNT(DISTINCT v.visitor) visitors, COUNT(*) count $hits AND h.name<>'' GROUP BY 1 ORDER BY 2 DESC, 3 DESC LIMIT 100", p)
+    b.add("details", "SELECT h.name||' · '||j.key||': '||j.value name, COUNT(DISTINCT v.visitor) visitors, COUNT(*) count FROM hits h JOIN visits v ON v.id=h.visit JOIN json_each(h.props) j WHERE h.site=$site AND h.ts>=${r.from} AND $during AND h.props<>'' AND j.atom IS NOT NULL GROUP BY 1 ORDER BY 2 DESC, 3 DESC LIMIT 100", p)
+    b.query(step, 0u32)
+}
+
+/// `source=` filters direct visits, so an empty value counts.
+pub fn has_param(query: str, name: str) -> bool {
+    for p in query.split("&") { if p.starts_with("${name}=") { return true } }
+    false
+}
+
+pub fn sites_query(now: i64, offset: i64, step: u32) -> web.WorkerAction {
+    let off = if offset < -900 || offset > 900 { 0 } else { offset * 60 }
+    let from = (now + off) / DAY * DAY - off - 29 * DAY
+    let b = Batch.new()
+    b.add("sites", "SELECT s.host, s.public, (SELECT COUNT(DISTINCT v.visitor) FROM visits v WHERE v.site=s.id AND v.start>=$from) visitors, (SELECT COUNT(DISTINCT v.visitor) FROM visits v WHERE v.site=s.id AND v.start>${now - DAY} AND v.last>${now - 300}) live FROM sites s ORDER BY visitors DESC, s.host", [])
+    b.add("days", "SELECT s.host, (v.start+($off))/86400 bucket, COUNT(DISTINCT v.visitor) visitors FROM sites s JOIN visits v ON v.site=s.id AND v.start>=$from GROUP BY 1, 2 ORDER BY 1, 2", [])
+    b.query(step, 0u32)
+}

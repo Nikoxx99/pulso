@@ -1,0 +1,165 @@
+/// A year of made-up visits to a made-up shop, so the demo filters and counts like the real panel without a server.
+namespace pulso_panel
+
+@derive(Copy)
+pub struct Visit { ts: i64, visitor: i64, source: u8, campaign: u8, country: u8, client: u8, entry: u8, pages: u8, seconds: i64, event: u8 }
+
+priv const SOURCES: [(str, str); 8] = [("", ""), ("Google", "google.com"), ("Instagram", "l.instagram.com"), ("WhatsApp", "l.whatsapp.com"), ("ChatGPT", "chatgpt.com"), ("X", "t.co"), ("newsletter", ""), ("thecoffeeblog.example", "thecoffeeblog.example/best-roasters")]
+priv const CAMPAIGNS: [str; 3] = ["", "december", "first-order"]
+priv const COUNTRIES: [str; 10] = ["CO", "US", "MX", "ES", "AR", "CL", "PE", "DE", "BR", "EC"]
+priv const CLIENTS: [(str, str, str); 7] = [("Chrome", "Android", "mobile"), ("Safari", "iOS", "mobile"), ("Chrome", "Windows", "desktop"), ("Safari", "macOS", "desktop"), ("Edge", "Windows", "desktop"), ("Samsung Internet", "Android", "mobile"), ("Firefox", "Linux", "desktop")]
+priv const PAGES: [str; 7] = ["/", "/coffee", "/coffee/huila", "/subscribe", "/cart", "/blog/how-to-brew", "/about"]
+priv const EVENTS: [str; 4] = ["", "add to cart", "purchase", "subscribe"]
+
+priv struct Dice { n: u64 }
+@overflow(wrap)
+priv fn Dice.next(mut d: Dice, below: u64) -> u64 {
+    d.n = d.n * 6364136223846793005u64 + 1442695040888963407u64
+    let x = d.n ^ (d.n >> 29u64)
+    (x >> 17u64) % below
+}
+/// Small numbers come out more often: the first options weigh the most.
+priv fn Dice.low(mut d: Dice, below: u64) -> u8 { let a = d.next(below); let b = d.next(below); (a * b / below).to_u8() }
+
+pub fn demo_visits(now: i64, offset: i64) -> Vec<Visit> {
+    let today = (now + offset * 60) / DAY
+    let out: Vec<Visit> = Vec.with_capacity<Visit>(9000u64)
+    for back in 0i64..396i64 {
+        let day = today - 395 + back
+        let d = Dice { n: (day * 7919).to_u64() }
+        let weekend = (day + 4) % 7 == 0 || (day + 4) % 7 == 6
+        let n = 9 + back / 14 + d.next(9u64).to_i64() + (if weekend { 0 } else { 6 })
+        let start = day * DAY - offset * 60
+        for k in 0i64..n {
+            // Spread along the day, denser from the morning to the evening.
+            let at = 6 * 3600 + (k * 17 * 3600 / n) + d.next(1500u64).to_i64()
+            if start + at > now - 60 { break }
+            let source = d.low(8u64)
+            let pages = 1u8 + d.low(5u64)
+            let entry = if d.next(3u64) == 0u64 { d.next(7u64).to_u8() } else { 0u8 }
+            let event = if pages > 2u8 { d.next(4u64).to_u8() } else { 0u8 }
+            out.push(Visit {
+                ts: start + at,
+                visitor: day * 1000 + (if k > 0 && d.next(6u64) == 0u64 { k - 1 } else { k }),
+                source, entry, pages, event,
+                campaign: if source == 6u8 { 1u8 } else if source == 2u8 { d.next(3u64).to_u8() } else { 0u8 },
+                country: d.low(10u64),
+                client: d.low(7u64),
+                seconds: if pages == 1u8 { d.next(40u64).to_i64() } else { 25 + d.next(200u64).to_i64() * pages.to_i64() / 2 },
+            })
+        }
+    }
+    move out
+}
+
+/// The page a visit reads at step `i`.
+priv fn page_at(v: Visit, i: u8) -> str { PAGES[((v.entry + i) % 7u8).to_u64()].clone() }
+
+priv fn field(v: Visit, kind: str) -> str {
+    match kind {
+        "source" => SOURCES[v.source.to_u64()].0.clone(),
+        "referrer" => SOURCES[v.source.to_u64()].1.clone(),
+        "campaign" => CAMPAIGNS[v.campaign.to_u64()].clone(),
+        "country" => COUNTRIES[v.country.to_u64()].clone(),
+        "browser" => CLIENTS[v.client.to_u64()].0.clone(),
+        "os" => CLIENTS[v.client.to_u64()].1.clone(),
+        "device" => CLIENTS[v.client.to_u64()].2.clone(),
+        "entry" => page_at(v, 0u8),
+        "exit" => page_at(v, v.pages - 1u8),
+        "event" => EVENTS[v.event.to_u64()].clone(),
+        _ => "",
+    }
+}
+
+priv fn passes(v: Visit, filters: [Filter]) -> bool {
+    for i in 0u64..filters.len() {
+        let f = filters[i]
+        if f.kind == "page" {
+            let seen = false
+            for k in 0u8..v.pages { if page_at(v, k) == f.value { seen = true } }
+            if !seen { return false }
+        } else if field(v, f.kind) != f.value { return false }
+    }
+    true
+}
+
+/// Visits come in order, so a repeated visitor is next to the previous one.
+priv struct Tally { rows: Vec<Row>, last: Vec<i64> }
+priv fn Tally.new() -> Tally { Tally { rows: [], last: [] } }
+priv fn Tally.add(mut t: Tally, name: str, visitor: i64) {
+    for i in 0u64..t.rows.len() {
+        if t.rows[i].name == name {
+            t.rows[i].count += 1
+            if t.last[i] != visitor { t.rows[i].visitors += 1; t.last[i] = visitor }
+            return
+        }
+    }
+    t.rows.push(Row { name: name.clone(), visitors: 1, count: 1 })
+    t.last.push(visitor)
+}
+priv fn Tally.done(move t: Tally) -> Vec<Row> {
+    let Tally { rows, .. } = t
+    rows.sort_by { (a: Row, b: Row) -> Ordering => b.visitors.cmp(a.visitors) }
+    move rows
+}
+
+priv fn sum(mut t: Totals, v: Visit, mut last: i64) {
+    if last != v.visitor { t.visitors += 1; last = v.visitor }
+    t.visits += 1
+    t.views += v.pages.to_i64()
+    if v.pages == 1u8 && v.event == 0u8 { t.bounces += 1 }
+    t.seconds += v.seconds
+}
+
+pub fn demo_stats(all: [Visit], r: Range, filters: [Filter], offset: i64) -> Stats {
+    let s = Stats.empty()
+    let now = Totals.zero()
+    let before = Totals.zero()
+    let last_now: i64 = 0
+    let last_before: i64 = 0
+    let last_point: i64 = 0
+    let shift = (r.to - r.from + DAY - 1) / DAY * DAY
+    let kinds = ["source", "referrer", "campaign", "entry", "exit", "country", "browser", "os", "device", "event"]
+    let t: Vec<Tally> = []
+    for _ in 0u64..12u64 { t.push(Tally.new()) }
+    for i in 0u64..all.len() {
+        let v: Visit = all[i]
+        let current = v.ts >= r.from && v.ts < r.to
+        let earlier = v.ts >= r.from - shift && v.ts < r.to - shift
+        if !(current || earlier) || !passes(v, filters) { continue }
+        if earlier { sum(mut before, v, mut last_before) }
+        if !current { continue }
+        sum(mut now, v, mut last_now)
+        let b = bucket_at(r.by, v.ts + offset * 60)
+        let n = s.series.len()
+        if n == 0u64 || s.series[n - 1u64].bucket != b { s.series.push(Point { bucket: b, visitors: 0, visits: 0, views: 0 }); last_point = 0 }
+        let k = s.series.len() - 1u64
+        if last_point != v.visitor { s.series[k].visitors += 1; last_point = v.visitor }
+        s.series[k].visits += 1
+        s.series[k].views += v.pages.to_i64()
+        for q in 0u64..kinds.len() {
+            let name = field(v, kinds[q])
+            if name.is_empty() && q != 0u64 { continue }
+            t[q].add(name, v.visitor)
+        }
+        for p in 0u8..v.pages { t[10].add(page_at(v, p), v.visitor) }
+        if v.event == 1u8 || v.event == 2u8 { t[11].add("${EVENTS[v.event.to_u64()]} · coffee: ${if v.visitor % 3 == 0 { "nariño" } else { "huila" }}", v.visitor) }
+    }
+    s.totals.push(now)
+    s.previous.push(before)
+    s.live.push(Live { visitors: 3 + r.to / 60 % 4 })
+    s.first.push(First { ts: 1 })
+    s.details = (t.pop() ?? Tally.new()).done()
+    s.pages = (t.pop() ?? Tally.new()).done()
+    s.events = (t.pop() ?? Tally.new()).done()
+    s.devices = (t.pop() ?? Tally.new()).done()
+    s.systems = (t.pop() ?? Tally.new()).done()
+    s.browsers = (t.pop() ?? Tally.new()).done()
+    s.countries = (t.pop() ?? Tally.new()).done()
+    s.exits = (t.pop() ?? Tally.new()).done()
+    s.entries = (t.pop() ?? Tally.new()).done()
+    s.campaigns = (t.pop() ?? Tally.new()).done()
+    s.referrers = (t.pop() ?? Tally.new()).done()
+    s.sources = (t.pop() ?? Tally.new()).done()
+    move s
+}

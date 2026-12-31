@@ -1,0 +1,80 @@
+/// What a visit says about itself: browser, system, screen and where it came from.
+namespace pulso_edge
+
+@derive(Eq, Show)
+pub struct Client {
+    browser: str
+    os: str
+    device: str
+}
+
+pub fn is_bot(ua: str) -> bool {
+    if ua.len() < 20u64 { return true }
+    let s = lower(ua)
+    for w in ["bot", "crawl", "spider", "slurp", "headless", "lighthouse", "pagespeed", "preview", "facebookexternalhit", "monitor", "uptime", "pingdom", "scrap", "curl/", "wget/", "python", "axios", "node-fetch", "go-http", "java/", "okhttp", "libwww", "phantom", "puppeteer", "playwright", "selenium", "httpclient"] {
+        if s.contains(w) { return true }
+    }
+    false
+}
+
+pub fn client_of(ua: str, width: u32) -> Client {
+    let os = if ua.contains("iPhone") || ua.contains("iPad") || ua.contains("iPod") { "iOS" }
+        else if ua.contains("Android") { "Android" }
+        else if ua.contains("Windows") { "Windows" }
+        else if ua.contains("CrOS") { "ChromeOS" }
+        else if ua.contains("Mac OS X") || ua.contains("Macintosh") { "macOS" }
+        else if ua.contains("Linux") || ua.contains("X11") { "Linux" }
+        else { "" }
+    let browser = if ua.contains("Instagram") { "Instagram" }
+        else if ua.contains("FBAN") || ua.contains("FBAV") { "Facebook" }
+        else if ua.contains("BytedanceWebview") || ua.contains("musical_ly") { "TikTok" }
+        else if ua.contains("LinkedInApp") { "LinkedIn" }
+        else if ua.contains("Edg/") || ua.contains("EdgA/") || ua.contains("EdgiOS/") { "Edge" }
+        else if ua.contains("OPR/") || ua.contains("Opera") || ua.contains("OPT/") { "Opera" }
+        else if ua.contains("SamsungBrowser/") { "Samsung Internet" }
+        else if ua.contains("Vivaldi/") { "Vivaldi" }
+        else if ua.contains("YaBrowser/") { "Yandex" }
+        else if ua.contains("DuckDuckGo/") || ua.contains("Ddg/") { "DuckDuckGo" }
+        else if ua.contains("Firefox/") || ua.contains("FxiOS/") { "Firefox" }
+        else if ua.contains("Chrome/") || ua.contains("CriOS/") { "Chrome" }
+        else if ua.contains("Safari/") || os == "iOS" { "Safari" }
+        else { "" }
+    // Safari on iPadOS introduces itself as a Mac, so those tablets count as desktop.
+    let device = if ua.contains("iPad") || (ua.contains("Android") && !ua.contains("Mobile")) { "tablet" }
+        else if ua.contains("Mobile") || ua.contains("iPhone") || ua.contains("iPod") { "mobile" }
+        else if width > 0u32 && width < 480u32 && os == "" { "mobile" }
+        else { "desktop" }
+    Client { browser, os, device }
+}
+
+priv fn is_at(host: str, domain: str) -> bool { host == domain || host.ends_with(".${domain}") }
+
+/// Readable name for a referring host.
+pub fn source_of(host: str) -> str {
+    if host.starts_with("com.google.") { return "Google" }
+    let known: [(str, str); 40] = [
+        ("gemini.google.com", "Gemini"), ("mail.google.com", "Gmail"), ("news.google.com", "Google News"), ("bing.com", "Bing"),
+        ("duckduckgo.com", "DuckDuckGo"), ("search.yahoo.com", "Yahoo"), ("ecosia.org", "Ecosia"), ("search.brave.com", "Brave"),
+        ("baidu.com", "Baidu"), ("yandex.ru", "Yandex"), ("yandex.com", "Yandex"), ("startpage.com", "Startpage"),
+        ("chatgpt.com", "ChatGPT"), ("chat.openai.com", "ChatGPT"), ("perplexity.ai", "Perplexity"), ("claude.ai", "Claude"),
+        ("copilot.microsoft.com", "Copilot"), ("t.co", "X"), ("x.com", "X"), ("twitter.com", "X"),
+        ("facebook.com", "Facebook"), ("fb.me", "Facebook"), ("instagram.com", "Instagram"), ("linkedin.com", "LinkedIn"),
+        ("lnkd.in", "LinkedIn"), ("reddit.com", "Reddit"), ("youtube.com", "YouTube"), ("youtu.be", "YouTube"),
+        ("tiktok.com", "TikTok"), ("pinterest.com", "Pinterest"), ("threads.net", "Threads"), ("threads.com", "Threads"),
+        ("bsky.app", "Bluesky"), ("whatsapp.com", "WhatsApp"), ("wa.me", "WhatsApp"), ("t.me", "Telegram"),
+        ("news.ycombinator.com", "Hacker News"), ("producthunt.com", "Product Hunt"), ("github.com", "GitHub"), ("dev.to", "DEV"),
+    ]
+    for i in 0u64..known.len() { if is_at(host, known[i].0) { return known[i].1.clone() } }
+    // google.com, google.es, google.com.co...
+    if host.starts_with("google.") || host.contains(".google.") { return "Google" }
+    host.clone()
+}
+
+/// `(source, referrer)` for a referrer address. Moving inside the site is not a source.
+pub fn referral(address: str, site: str) -> (str, str) {
+    let host = if address.starts_with("android-app://") { lower(before(after(address, "://"), "/")) } else { host_of(address) }
+    if host.is_empty() || is_at(host, site) { return ("", "") }
+    let rest = after(address, "://")
+    let path = if rest.contains("/") { before(before(after(rest, "/"), "?"), "#") } else { "" }
+    (source_of(host), clip(if path.is_empty() { host.clone() } else { "${host}/${path}" }, 200u64))
+}

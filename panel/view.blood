@@ -1,0 +1,465 @@
+/// The interface: key, list of sites, one site and the card that shows a visitor their own record.
+namespace pulso_panel
+
+priv const ARROW: str = "M5 12h14M13 6l6 6-6 6"
+priv const BACK: str = "M19 12H5M11 6l-6 6 6 6"
+priv const CODE: str = "M8 7l-5 5 5 5M16 7l5 5-5 5"
+priv const GEAR: str = "M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6"
+priv const CROSS: str = "M6 6l12 12M18 6L6 18"
+priv const PLUS: str = "M12 5v14M5 12h14"
+priv const EXIT: str = "M14 5H5v14h9M10 12h11M17 8l4 4-4 4"
+
+priv fn icon(mut v: web.View<Msg>, d: str) {
+    v.svg("0 0 24 24") { v => v.class("ic"); v.aria_hidden(); v.svg_path(d) }
+}
+
+priv fn button(mut v: web.View<Msg>, class: str, d: str, label: str, msg: Msg) {
+    v.button { v =>
+        v.type_attr("button")
+        v.class(class)
+        v.on_click(msg)
+        if !d.is_empty() { icon(mut v, d) }
+        v.span { v => v.text(label) }
+    }
+}
+
+priv fn say(mut v: web.View<Msg>, class: str, text: str) { v.p { v => v.class(class); v.text(text) } }
+
+priv fn problem(s: S, mut v: web.View<Msg>) {
+    v.p { v => v.class("problem"); v.role("alert"); v.text(s.problem) }
+}
+
+pub fn draw(s: S, mut v: web.View<Msg>) {
+    if s.mode == .Visit { visit(s, mut v); return }
+    v.div { v =>
+        v.class(if s.mode == .Demo { "panel demo" } else { "panel" })
+        if s.mode == .Panel { top(s, mut v) }
+        match s.screen {
+            .Waiting => say(mut v, "loading", s.t("loading", "cargando")),
+            .Login => login(s, mut v),
+            .Sites => sites(s, mut v),
+            .Site => site(s, mut v),
+        }
+    }
+}
+
+priv fn top(s: S, mut v: web.View<Msg>) {
+    v.header { v =>
+        v.class("top")
+        v.a(if s.es { "/es/" } else { "/" }) { v => v.class("mark"); v.text("PULSO") }
+        if s.owner && s.screen == .Site { button(mut v, "plain", BACK, s.t("sites", "sitios"), .Home) }
+        v.div { v =>
+            v.class("corner")
+            v.div { v =>
+                v.class("langs")
+                v.a("/panel/") { v => v.attr("hreflang", "en"); v.aria_label("English"); if !s.es { v.class("on"); v.aria("current", "page") }; v.text("EN") }
+                v.a("/es/panel/") { v => v.attr("hreflang", "es"); v.aria_label("Español"); if s.es { v.class("on"); v.aria("current", "page") }; v.text("ES") }
+            }
+            if s.owner { button(mut v, "plain", EXIT, s.t("log out", "salir"), .Logout) }
+        }
+    }
+}
+
+priv fn login(s: S, mut v: web.View<Msg>) {
+    v.form { v =>
+        v.class("login")
+        v.on_submit(.Login)
+        v.h1 { v => v.text(s.t("your panel", "tu panel")) }
+        v.label { v => v.attr("for", "key"); v.text(s.t("key", "clave")) }
+        v.input { v =>
+            v.id("key")
+            v.type_attr("password")
+            v.attr("autocomplete", "current-password")
+            v.bool_attr("autofocus", true)
+            v.value_prop(s.key)
+            v.on_input(.Key)
+        }
+        problem(s, mut v)
+        v.button { v => v.type_attr("submit"); v.class("stamp"); v.disabled(s.busy); v.span { v => v.text(s.t("enter", "entrar")) }; icon(mut v, ARROW) }
+    }
+}
+
+priv fn sites(s: S, mut v: web.View<Msg>) {
+    if s.failed { broken(s, mut v); return }
+    if !s.has_stats { say(mut v, "loading", s.t("loading", "cargando")); return }
+    v.main_el { v =>
+        v.class("sites")
+        v.h1 { v => v.text(s.t("sites", "sitios")) }
+        if s.sites.sites.len() > 0u64 {
+            v.ul { v =>
+                v.class("list")
+                for i in 0u64..s.sites.sites.len() {
+                    let r = s.sites.sites[i]
+                    v.li { v =>
+                        v.key(r.host)
+                        v.button { v =>
+                            v.type_attr("button")
+                            v.on_click(.Open(i.to_u32()))
+                            v.strong { v => v.text(r.host) }
+                            spark(s, r.host, mut v)
+                            v.span { v => v.class("live"); if r.live > 0 { v.text("${r.live} ${s.t("now", "ahora")}") } }
+                            v.span { v =>
+                                v.class("n")
+                                bold(mut v, number(r.visitors, s.es))
+                                v.small { v => v.text(if r.visitors == 1 { s.t("visitor, 30 days", "visitante, 30 días") } else { s.t("visitors, 30 days", "visitantes, 30 días") }) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        v.form { v =>
+            v.class("add")
+            v.on_submit(.Add)
+            v.label { v => v.attr("for", "host"); v.text(s.t("add a site", "agregar un sitio")) }
+            v.div { v =>
+                v.input { v =>
+                    v.id("host")
+                    v.attr("autocomplete", "off")
+                    v.attr("autocapitalize", "none")
+                    v.attr("spellcheck", "false")
+                    v.attr("inputmode", "url")
+                    v.placeholder(s.t("example.com", "ejemplo.com"))
+                    v.value_prop(s.host_typed)
+                    v.on_input(.Host)
+                }
+                v.button { v => v.type_attr("submit"); v.class("stamp"); v.disabled(s.busy); icon(mut v, PLUS); v.span { v => v.text(s.t("add", "agregar")) } }
+            }
+            problem(s, mut v)
+        }
+    }
+}
+
+priv fn bold(mut v: web.View<Msg>, t: str) { v.el("b") { v => v.text(t) } }
+
+/// Thirty days of one site as thin bars.
+priv fn spark(s: S, host: str, mut v: web.View<Msg>) {
+    let last = (s.now + s.offset * 60) / DAY
+    let days: [i64; 30] = [0; 30]
+    let max: i64 = 1
+    for i in 0u64..s.sites.days.len() {
+        let d = s.sites.days[i]
+        let at = 29 - (last - d.bucket)
+        if d.host == host && at >= 0 && at < 30 { days[at.to_u64()] = d.visitors; max = std.num.max(max, d.visitors) }
+    }
+    v.span { v =>
+        v.class("spark")
+        v.aria_hidden()
+        for i in 0u64..30u64 { v.el("i") { v => v.style_attr("height:${if days[i] == 0 { 0 } else { std.num.max(6, days[i] * 100 / max) }}%") } }
+    }
+}
+
+priv fn broken(s: S, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("empty")
+        v.role("alert")
+        say(mut v, "", s.t("the numbers did not load.", "los números no cargaron."))
+        button(mut v, "stamp", "", s.t("try again", "reintentar"), .Retry)
+    }
+}
+
+priv fn install(s: S, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("snippet")
+        v.code { v => v.text(s.snippet()) }
+        v.button { v => v.type_attr("button"); v.class("copy"); v.client_copy(s.snippet(), s.t("copied", "copiado")); v.text(s.t("copy", "copiar")) }
+    }
+    v.p { v =>
+        v.class("soft")
+        v.text(s.t("goes inside <head> on every page. to count a button, add ", "va dentro de <head> en todas las páginas. para contar un botón, ponle "))
+        v.code { v => v.text(s.t("data-pulso=\"signup\"", "data-pulso=\"registro\"")) }
+        v.text(s.t(" to it, or call ", " o llama "))
+        v.code { v => v.text(s.t("pulso(\"signup\", { plan: \"pro\" })", "pulso(\"registro\", { plan: \"pro\" })")) }
+        v.text(".")
+    }
+}
+
+priv fn site(s: S, mut v: web.View<Msg>) {
+    v.main_el { v =>
+        v.class(if s.busy && s.has_stats { "site busy" } else { "site" })
+        v.div { v =>
+            v.class("head")
+            v.h1 { v => v.text(s.site) }
+            if s.has_stats && s.stats.live.len() > 0u64 && !s.is_new() {
+                let n = s.stats.live[0].visitors
+                v.span { v =>
+                    v.class(if n > 0 { "live beat" } else { "live" })
+                    v.text(if n == 1 { s.t("1 person now", "1 persona ahora") } else { "$n ${s.t("people now", "personas ahora")}" })
+                }
+            }
+            if s.owner {
+                v.div { v =>
+                    v.class("tools")
+                    button(mut v, if s.sheet == .Snippet { "plain on" } else { "plain" }, CODE, "script", .Sheet(.Snippet))
+                    button(mut v, if s.sheet == .Settings { "plain on" } else { "plain" }, GEAR, s.t("settings", "ajustes"), .Sheet(.Settings))
+                }
+            }
+        }
+        if s.sheet == .Snippet { v.div { v => v.class("sheet"); v.key("snippet"); install(s, mut v) } }
+        if s.sheet == .Settings { settings(s, mut v) }
+        if s.failed { broken(s, mut v) }
+        else if !s.has_stats { say(mut v, "loading", s.t("loading", "cargando")) }
+        else if s.is_new() {
+            v.div { v =>
+                v.class("waiting")
+                v.h2 { v => v.text(s.t("waiting for the first visit", "esperando la primera visita")) }
+                if s.owner { install(s, mut v) }
+            }
+        } else {
+            v.div { v =>
+                v.class("bar")
+                v.div { v =>
+                    v.class("tabs")
+                    v.role("group")
+                    v.aria_label(s.t("period", "periodo"))
+                    for i in 0u64..PERIODS.len() {
+                        let label = match i { 0 => s.t("today", "hoy"), 1 => s.t("7 days", "7 días"), 2 => s.t("30 days", "30 días"), 3 => s.t("90 days", "90 días"), _ => s.t("12 months", "12 meses") }
+                        tab(mut v, label, s.period.to_u64() == i, .Period(i.to_u8()))
+                    }
+                }
+                if s.filters.len() > 0u64 {
+                    v.div { v =>
+                        v.class("filters")
+                        for i in 0u64..s.filters.len() {
+                            let f = s.filters[i]
+                            v.button { v =>
+                                v.type_attr("button")
+                                v.class("chip")
+                                v.key("${f.kind}${f.value}")
+                                v.aria_label("${s.t("remove filter", "quitar filtro")} ${named(s, f.kind, f.value)}")
+                                v.on_click(.Unpick(i.to_u32()))
+                                v.span { v => v.text(named(s, f.kind, f.value)) }
+                                icon(mut v, CROSS)
+                            }
+                        }
+                    }
+                }
+            }
+            numbers(s, mut v)
+            chart(s, mut v)
+            v.div { v =>
+                v.class("cards")
+                card(s, 0u8, [s.t("sources", "fuentes"), s.t("links", "enlaces"), s.t("campaigns", "campañas")], mut v)
+                card(s, 1u8, [s.t("pages", "páginas"), s.t("entry", "entrada"), s.t("exit", "salida")], mut v)
+                card(s, 2u8, [s.t("countries", "países")], mut v)
+                card(s, 3u8, [s.t("browsers", "navegadores"), s.t("systems", "sistemas"), s.t("devices", "dispositivos")], mut v)
+                if s.stats.events.len() > 0u64 { card(s, 4u8, [s.t("events", "eventos"), s.t("details", "detalles")], mut v) }
+            }
+        }
+    }
+}
+
+priv fn settings(s: S, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("sheet")
+        v.key("settings")
+        v.div { v =>
+            v.class("row")
+            v.div { v =>
+                v.strong { v => v.text(s.t("public page", "página pública")) }
+                say(mut v, "soft", s.t("anyone with the link sees these numbers, without the key.", "cualquiera con el enlace ve estos números, sin la clave."))
+            }
+            v.button { v =>
+                v.type_attr("button")
+                v.role("switch")
+                v.class(if s.public { "switch on" } else { "switch" })
+                v.aria("checked", if s.public { "true" } else { "false" })
+                v.aria_label(s.t("public page", "página pública"))
+                v.on_click(.Public)
+                v.text(if s.public { s.t("on", "sí") } else { s.t("off", "no") })
+            }
+        }
+        if s.public {
+            let link = "${s.origin}${if s.es { "/es/panel/" } else { "/panel/" }}?site=${escape(s.site)}"
+            v.div { v =>
+                v.class("snippet")
+                v.code { v => v.text(link) }
+                v.button { v => v.type_attr("button"); v.class("copy"); v.client_copy(link, s.t("copied", "copiado")); v.text(s.t("copy", "copiar")) }
+            }
+        }
+        v.form { v =>
+            v.class("row")
+            v.on_submit(.Delete)
+            v.div { v =>
+                v.label { v => v.attr("for", "confirm"); v.strong { v => v.text(s.t("delete the site and its visits", "borrar el sitio y sus visitas")) } }
+                say(mut v, "soft", "${s.t("this cannot be undone. type", "no se puede deshacer. escribe")} ${s.site}")
+                v.input { v => v.id("confirm"); v.attr("autocomplete", "off"); v.value_prop(s.confirm); v.on_input(.Confirm) }
+            }
+            v.button { v => v.type_attr("submit"); v.class("danger"); v.disabled(s.confirm.trim() != s.site || s.busy); v.text(s.t("delete", "borrar")) }
+        }
+        problem(s, mut v)
+    }
+}
+
+priv fn tab(mut v: web.View<Msg>, label: str, on: bool, msg: Msg) {
+    v.button { v =>
+        v.type_attr("button")
+        v.class(if on { "tab on" } else { "tab" })
+        v.aria("pressed", if on { "true" } else { "false" })
+        v.on_click(msg)
+        v.text(label)
+    }
+}
+
+/// Text of a value the way people read it.
+pub fn named(s: S, kind: str, value: str) -> str {
+    match kind {
+        "source" => if value.is_empty() { s.t("direct", "directo") } else { value.clone() },
+        "country" => if value.is_empty() { s.t("unknown", "desconocido") } else { country_name(value, s.es) },
+        "device" => match value { "mobile" => s.t("phone", "teléfono"), "tablet" => s.t("tablet", "tableta"), "desktop" => s.t("computer", "computador"), _ => s.t("unknown", "desconocido") },
+        _ => if value.is_empty() { s.t("unknown", "desconocido") } else { value.clone() },
+    }
+}
+
+priv fn change(now: i64, before: i64) -> str {
+    if before <= 0 { return "" }
+    let p = percent(now, before) - 100
+    if p == 0 { "=" } else if p > 0 { "↑ $p %" } else { "↓ ${0 - p} %" }
+}
+
+priv fn numbers(s: S, mut v: web.View<Msg>) {
+    let a = if s.stats.totals.len() > 0u64 { s.stats.totals[0] } else { Totals.zero() }
+    let b = if s.stats.previous.len() > 0u64 { s.stats.previous[0] } else { Totals.zero() }
+    v.div { v =>
+        v.class("numbers")
+        for k in 0u8..3u8 {
+            let (label, now, before) = match k { 0 => (s.t("visitors", "visitantes"), a.visitors, b.visitors), 1 => (s.t("visits", "visitas"), a.visits, b.visits), _ => (s.t("page views", "páginas vistas"), a.views, b.views) }
+            v.button { v =>
+                v.type_attr("button")
+                v.class(if s.metric == k { "num on" } else { "num" })
+                v.aria("pressed", if s.metric == k { "true" } else { "false" })
+                v.on_click(.Metric(k))
+                number_box(mut v, label, number(now, s.es), change(now, before))
+            }
+        }
+        v.div { v => v.class("num"); number_box(mut v, s.t("one page only", "una sola página"), if a.visits == 0 { "–" } else { "${percent(a.bounces, a.visits)} %" }, "") }
+        v.div { v => v.class("num"); number_box(mut v, s.t("time per visit", "tiempo por visita"), if a.visits == 0 { "–" } else { span(a.seconds / a.visits) }, "") }
+    }
+}
+
+priv fn number_box(mut v: web.View<Msg>, label: str, value: str, delta: str) {
+    v.span { v => v.class("label"); v.text(label) }
+    v.span { v => v.class("value"); v.text(value) }
+    v.span { v => v.class("delta"); v.text(delta) }
+}
+
+priv fn value_of(p: Point, metric: u8) -> i64 { match metric { 0 => p.visitors, 1 => p.visits, _ => p.views } }
+
+priv fn chart(s: S, mut v: web.View<Msg>) {
+    let points = s.points()
+    let n = points.len()
+    let by = s.range().by
+    let max: i64 = 0
+    for i in 0u64..n { max = std.num.max(max, value_of(points[i], s.metric)) }
+    let top = scale_top(max)
+    let now = bucket_at(by, s.now + s.offset * 60)
+    let unit = match s.metric { 0 => s.t("visitors", "visitantes"), 1 => s.t("visits", "visitas"), _ => s.t("page views", "páginas vistas") }
+    let every = (n + 5u64) / 6u64
+    v.div { v =>
+        v.class("chart")
+        v.role("group")
+        v.aria_label(unit)
+        v.div { v =>
+            v.class("scale")
+            v.aria_hidden()
+            v.span { v => v.text(number(top, s.es)) }
+            v.span { v => v.text(number(top / 2, s.es)) }
+            v.span { v => v.text("0") }
+        }
+        v.div { v =>
+            v.class("plot n$n")
+            v.on_pointer_leave(.Leave)
+            for i in 0u64..n {
+                let p = points[i]
+                let x = value_of(p, s.metric)
+                let hot = s.hover == i.to_i64()
+                let future = p.bucket > now
+                v.div { v =>
+                    v.class(if future { "col later" } else if hot { "col hot" } else { "col" })
+                    v.on_pointer_enter(.Hover(i.to_u32()))
+                    v.role("img")
+                    v.aria_label("${bucket_name(by, p.bucket, s.es)}: ${number(x, s.es)}")
+                    v.el("i") { v => v.class(if p.bucket == now { "fill now" } else { "fill" }); v.style_attr("height:${x * 1000 / top / 10}.${x * 1000 / top % 10}%") }
+                    if i % every == 0u64 && (i + every / 2u64 < n) { v.span { v => v.class("x"); v.aria_hidden(); v.text(bucket_name(by, p.bucket, s.es)) } }
+                    if hot && !future {
+                        v.div { v =>
+                            v.class(if i * 2u64 > n { "tip left" } else { "tip" })
+                            bold(mut v, number(x, s.es))
+                            v.text(" $unit")
+                            v.small { v => v.text(bucket_name(by, p.bucket, s.es)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn card(s: S, k: u8, names: [str], mut v: web.View<Msg>) {
+    let tab_now = s.tabs[k.to_u64()]
+    let rows = s.stats.list(k, tab_now)
+    let kind = filter_of(k, tab_now)
+    let open = s.open[k.to_u64()]
+    let shown = if open { rows.len() } else { std.num.min(rows.len(), 8u64) }
+    let max: i64 = 1
+    for i in 0u64..rows.len() { max = std.num.max(max, rows[i].visitors) }
+    v.section { v =>
+        v.class("card")
+        v.key("card$k")
+        v.div { v =>
+            v.class("tabs")
+            if names.len() == 1u64 { v.h2 { v => v.text(names[0]) } }
+            else { for i in 0u64..names.len() { tab(mut v, names[i], tab_now.to_u64() == i, .Tab(k, i.to_u8())) } }
+            v.span { v => v.class("unit"); v.text(if k == 4u8 { s.t("people · times", "personas · veces") } else { s.t("visitors", "visitantes") }) }
+        }
+        if rows.len() == 0u64 { say(mut v, "none", s.t("nothing in this period", "nada en este periodo")) }
+        v.ol { v =>
+            for i in 0u64..shown {
+                let r = rows[i]
+                let label = if k == 4u8 { r.name.clone() } else { named(s, kind, r.name) }
+                let count = if k == 4u8 { "${number(r.visitors, s.es)} · ${number(r.count, s.es)}" } else { number(r.visitors, s.es) }
+                v.li { v =>
+                    v.style_attr("--w:${std.num.max(1, r.visitors * 100 / max)}%")
+                    if kind.is_empty() {
+                        v.div { v => v.class("line"); v.span { v => v.text(label) }; bold(mut v, count) }
+                    } else {
+                        let on = picked(s, kind, r.name)
+                        v.button { v =>
+                            v.type_attr("button")
+                            v.class(if on { "line on" } else { "line" })
+                            v.aria("pressed", if on { "true" } else { "false" })
+                            v.title_attr(label)
+                            v.on_click(.Pick(k, i.to_u32()))
+                            v.span { v => v.text(label) }
+                            bold(mut v, count)
+                        }
+                    }
+                }
+            }
+        }
+        if rows.len() > 8u64 { button(mut v, "more", "", if open { s.t("show less", "ver menos") } else { "${s.t("see all", "ver todo")} (${rows.len()})" }, .More(k)) }
+    }
+}
+
+priv fn picked(s: S, kind: str, value: str) -> bool {
+    for i in 0u64..s.filters.len() { if s.filters[i].kind == kind && s.filters[i].value == value { return true } }
+    false
+}
+
+/// The record a page view of this visitor would leave.
+priv fn visit(s: S, mut v: web.View<Msg>) {
+    v.dl { v =>
+        v.class("record")
+        let .Some(m) = s.me else { for _ in 0u64..7u64 { v.div { v => v.dt { v => v.text(" ") }; v.dd { v => v.text(" ") } } }; return }
+        entry(mut v, s.t("page", "página"), if s.es { "/es" } else { "/" })
+        let clock = (s.now + s.offset * 60) % DAY / 60
+        entry(mut v, s.t("time", "hora"), "${two(clock / 60)}:${two(clock % 60)}")
+        entry(mut v, s.t("came from", "llegó desde"), named(s, "source", m.source))
+        entry(mut v, s.t("country", "país"), named(s, "country", m.country))
+        entry(mut v, s.t("device", "dispositivo"), named(s, "device", m.device))
+        entry(mut v, s.t("browser", "navegador"), "${named(s, "browser", m.browser)}, ${named(s, "os", m.os)}")
+        entry(mut v, s.t("code for today", "código de hoy"), m.visitor)
+    }
+}
+priv fn entry(mut v: web.View<Msg>, name: str, value: str) { v.div { v => v.dt { v => v.text(name) }; v.dd { v => v.text(value) } } }
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }

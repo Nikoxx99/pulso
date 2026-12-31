@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8"><title>card</title>
+<style>
+@font-face{font-family:Anton;src:url(../site/public/fonts/anton.woff2)}
+@font-face{font-family:OpenMono;src:url(../site/public/fonts/openmono-brand-500.woff2);font-weight:500}
+@font-face{font-family:OpenMono;src:url(../site/public/fonts/openmono-brand-700.woff2);font-weight:700}
+body{margin:0;width:1200px;height:630px;background:#0a0a0a;position:relative;overflow:hidden;color:#fff;font:500 27px/50px OpenMono}
+svg.t{position:absolute;width:0;height:0}
+h1{position:absolute;left:52px;top:22px;margin:0;font:400 330px/1.02 Anton;color:#dc1f3a;filter:url(#a)}
+.l{position:absolute;left:0;top:0;fill:none;stroke:#dc1f3a;stroke-width:5}
+p{position:absolute;left:58px;top:384px;margin:0;white-space:nowrap}
+b{position:relative;z-index:0;padding:1px .45ch;color:#0a0a0a;letter-spacing:.04em}
+b::before{content:"";position:absolute;z-index:-1;inset:4px 0;background:#dc1f3a;border-radius:2px;filter:url(#b)}
+i{position:absolute;right:58px;bottom:44px;font-style:normal;color:#a8a5a2;line-height:1}
+.bars{position:absolute;left:0;right:0;bottom:0;height:26px;display:flex;gap:4px}
+</style>
+<svg class="t"><filter id="a" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".022 .03" numOctaves="2" seed="3" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="5" xChannelSelector="R" yChannelSelector="G"/></filter>
+<filter id="b" x="-10%" y="-25%" width="120%" height="150%"><feTurbulence type="fractalNoise" baseFrequency=".05 .08" numOctaves="2" seed="7" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="5" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+<svg class="l" width="1200" height="630"><path d="M0 214h44M786 214h58l18 22 34-164 42 250 30-108h50l30-34 30 34h122"/></svg>
+<h1>PULSO</h1><p></p><i>pulso.nicodelatam.com</i>
+<script>
+document.querySelector("p").innerHTML = location.search === "?es"
+  ? "analítica web en <b>TU PROPIO CLOUDFLARE</b>.<br><b>SIN COOKIES</b>, sin datos personales<br>y con <b>UNA LÍNEA</b> de código."
+  : "web analytics on <b>YOUR OWN CLOUDFLARE</b>.<br><b>NO COOKIES</b>, no personal data,<br>and <b>ONE LINE</b> of code.";
+</script>

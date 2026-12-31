@@ -1,0 +1,299 @@
+/// Messages, answers from the browser and the wasm interface of the island.
+namespace pulso_panel
+
+priv fn send(mut cmds: web.Cmds<Msg>, req: u32, path: str, body: str) {
+    let r = web.FetchReq.new("POST", path)
+    r.header("content-type", "application/json")
+    r.body = body.clone()
+    cmds.fetch(req, r)
+}
+
+pub fn on(mut s: S, move m: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -> bool {
+    match m {
+        .Key => { s.key = ev.value.clone(); s.problem = "" },
+        .Host => { s.host_typed = ev.value.clone(); s.problem = "" },
+        .Confirm => { s.confirm = ev.value.clone(); s.problem = "" },
+        .Login => {
+            cmds.prevent_default()
+            if s.busy || s.key.is_empty() { return false }
+            s.busy = true
+            send(mut cmds, REQ_LOGIN, "/api/login", "{\"key\":${std.json.encode<str>(s.key)}}")
+        },
+        .Logout => send(mut cmds, REQ_LOGOUT, "/api/logout", "{}"),
+        .Home => {
+            s.screen = .Sites
+            s.site = ""
+            s.filters = []
+            s.sheet = .None
+            s.go(true, mut cmds)
+        },
+        .Open(i) => {
+            let k = i.to_u64()
+            if k >= s.sites.sites.len() { return false }
+            s.site = s.sites.sites[k].host.clone()
+            s.public = s.sites.sites[k].public == 1
+            s.enter(mut cmds)
+        },
+        .Add => {
+            cmds.prevent_default()
+            if s.busy || s.host_typed.trim().is_empty() { return false }
+            s.busy = true
+            send(mut cmds, REQ_ADD, "/api/sites/add", "{\"host\":${std.json.encode<str>(s.host_typed)},\"public\":false}")
+        },
+        .Period(p) => { if s.period == p { return false }; s.period = p; s.go(false, mut cmds) },
+        .Metric(k) => s.metric = k,
+        .Tab(card, tab) => { s.tabs[card.to_u64()] = tab; s.open[card.to_u64()] = false },
+        .More(card) => s.open[card.to_u64()] = !s.open[card.to_u64()],
+        .Pick(card, i) => {
+            let kind = filter_of(card, s.tabs[card.to_u64()])
+            let list = s.stats.list(card, s.tabs[card.to_u64()])
+            if kind.is_empty() || i.to_u64() >= list.len() { return false }
+            let value = list[i.to_u64()].name.clone()
+            let at: u64 = 0
+            while at < s.filters.len() && s.filters[at].kind != kind { at += 1u64 }
+            if at < s.filters.len() {
+                // Choosing the same row again removes the filter.
+                if s.filters[at].value == value { let _ = s.filters.remove(at) catch { NotFound { .. } => return false } }
+                else { s.filters[at].value = value }
+            } else { s.filters.push(Filter { kind, value }) }
+            s.go(false, mut cmds)
+        },
+        .Unpick(i) => { let _ = s.filters.remove(i.to_u64()) catch { NotFound { .. } => return false }; s.go(false, mut cmds) },
+        .Hover(i) => { if s.hover == i.to_i64() { return false }; s.hover = i.to_i64() },
+        .Leave => { if s.hover < 0 { return false }; s.hover = -1 },
+        .Sheet(k) => { s.sheet = if s.sheet == k { .None } else { k }; s.confirm = ""; s.problem = "" },
+        .Public => {
+            if s.busy { return false }
+            s.public = !s.public
+            send(mut cmds, REQ_PUBLIC, "/api/sites/update", "{\"host\":${std.json.encode<str>(s.site)},\"public\":${if s.public { "true" } else { "false" }}}")
+        },
+        .Delete => {
+            cmds.prevent_default()
+            if s.busy || s.confirm.trim() != s.site { return false }
+            s.busy = true
+            send(mut cmds, REQ_DELETE, "/api/sites/delete", "{\"host\":${std.json.encode<str>(s.site)},\"public\":false}")
+        },
+        .Retry | .Reload => { s.failed = false; cmds.clock(REQ_CLOCK) },
+    }
+    true
+}
+
+/// Opens a site from the list or right after adding it.
+priv fn S.enter(mut s: S, mut cmds: web.Cmds<Msg>) {
+    s.screen = .Site
+    s.sheet = .None
+    s.filters = []
+    s.has_stats = false
+    s.go(true, mut cmds)
+    cmds.scroll_to_y(0)
+}
+
+priv fn S.answered(mut s: S, req: u32, a: web.FetchReply, mut cmds: web.Cmds<Msg>) -> bool {
+    if req >= REQ_STATS && req != s.serial { return false }
+    s.busy = false
+    let ok = a.status == 200u32
+    if a.status == 401u32 && req != REQ_LOGIN {
+        s.screen = .Login
+        s.owner = false
+        cmds.focus_sel("#key")
+        return true
+    }
+    if req >= REQ_STATS {
+        if a.status == 404u32 { s.screen = .Sites; s.go(false, mut cmds); return true }
+        let got = try { std.json.decode<Stats>(a.body)? } catch { _ => { s.failed = true; return true } }
+        s.stats = move got
+        s.has_stats = true
+        s.failed = false
+        return true
+    }
+    match req {
+        REQ_ME => { s.me = try { .Some(std.json.decode<Me>(a.body)?) } catch { _ => .None } },
+        REQ_LOGIN => {
+            if ok { s.key = ""; s.owner = true; s.screen = if s.site.is_empty() { .Sites } else { .Site }; s.wait(mut cmds); s.load(true, mut cmds); cmds.fetch_get(REQ_SITES, "/api/sites?offset=${s.offset}") }
+            else {
+                s.problem = if a.status == 401u32 { s.t("that key does not open this panel", "esa clave no abre este panel") }
+                    else if a.status == 429u32 { s.t("too many attempts. wait a minute", "demasiados intentos. espera un minuto") }
+                    else if a.body.contains("no-key") { s.t("this worker has no key yet: run wrangler secret put PULSO_KEY", "este worker aún no tiene clave: corre wrangler secret put PULSO_KEY") }
+                    else { s.t("the server did not answer. try again", "el servidor no respondió. intenta de nuevo") }
+            }
+        },
+        REQ_LOGOUT => { s.owner = false; s.screen = .Login; s.site = ""; s.stats = Stats.empty(); s.has_stats = false; cmds.replace_state(s.address()) },
+        REQ_SITES => {
+            if !ok { s.failed = true; return true }
+            s.sites = try { std.json.decode<Sites>(a.body)? } catch { _ => { s.failed = true; return true } }
+            s.owner = true
+            s.failed = false
+            s.has_stats = s.has_stats || s.screen == .Sites
+            for i in 0u64..s.sites.sites.len() { if s.sites.sites[i].host == s.site { s.public = s.sites.sites[i].public == 1 } }
+        },
+        REQ_ADD => {
+            if !ok { s.problem = if a.status == 422u32 { s.t("write a domain, like example.com", "escribe un dominio, como ejemplo.com") } else { s.t("the site was not saved. try again", "el sitio no se guardó. intenta de nuevo") }; return true }
+            s.site = tidy(s.host_typed)
+            s.host_typed = ""
+            s.public = false
+            s.enter(mut cmds)
+        },
+        REQ_PUBLIC => if !ok { s.public = !s.public; s.problem = s.t("the change was not saved", "el cambio no se guardó") },
+        REQ_DELETE => {
+            if !ok { s.problem = s.t("the site was not deleted. try again", "el sitio no se borró. intenta de nuevo"); return true }
+            return on(mut s, .Home, web.Event.empty(), mut cmds)
+        },
+        _ => return false,
+    }
+    true
+}
+
+/// Same cleaning as the server, to open the site that was just added.
+pub fn tidy(typed: str) -> str {
+    let s = lowered(typed.trim())
+    let i = s.find("://") catch { NotFound { .. } => 0u64 }
+    if i > 0u64 { s = s[(i + 3u64)..s.len()].clone() }
+    if s.starts_with("www.") { s = s[4u64..s.len()].clone() }
+    for sep in ["/", "?", "#", ":"] {
+        let at = s.find(sep) catch { NotFound { .. } => continue }
+        s = s[0u64..at].clone()
+    }
+    s
+}
+
+/// A site without visits refreshes sooner: someone has just pasted the script and is watching.
+priv fn S.wait(mut s: S, mut cmds: web.Cmds<Msg>) {
+    s.tick += 1u32
+    cmds.timeout(s.tick, if s.is_new() { 4000u32 } else { 30000u32 })
+}
+
+priv fn S.clock(mut s: S, payload: str, mut cmds: web.Cmds<Msg>) -> bool {
+    let p = payload.split("\n")
+    if p.len() < 4u64 { return false }
+    let first = s.now == 0
+    s.now = std.num.parse_i64(p[0]) ?? 0
+    s.offset = std.num.parse_i64(p[1]) ?? 0
+    s.origin = p[2].clone()
+    match s.mode {
+        .Visit => cmds.fetch_get(REQ_ME, "/api/me?r=${escape(if p.len() > 4u64 { p[4].clone() } else { "" })}"),
+        .Demo => {
+            if first { s.visits = demo_visits(s.now, s.offset); s.screen = .Site; s.site = "coffee.example" }
+            s.load(false, mut cmds)
+        },
+        .Panel => {
+            if first {
+                s.read_address(p[3])
+                // Knowing the sites tells the owner from someone reading a public page.
+                if s.screen == .Site { cmds.fetch_req(REQ_SITES, "GET", "/api/sites?offset=${s.offset}", "") }
+            }
+            s.load(first, mut cmds)
+            s.wait(mut cmds)
+        },
+    }
+    true
+}
+
+priv fn notified(mut s: S, kind: u32, req: u32, payload: str, mut cmds: web.Cmds<Msg>) -> bool {
+    if kind == web.HOST_CLOCK.to_u32() { return s.clock(payload, mut cmds) }
+    match web.HostEvent.decode(kind, req, payload) {
+        .FetchOk(id, a) => {
+            // A reader of a public page is not the owner: the list of sites is refused and nothing changes.
+            if id == REQ_SITES && a.status == 401u32 && s.screen == .Site { return false }
+            s.answered(id, a, mut cmds)
+        },
+        .FetchErr(id, _) => {
+            if id >= REQ_STATS && id != s.serial { return false }
+            s.busy = false
+            if id == REQ_ME { return false }
+            if id == REQ_SITES || id >= REQ_STATS { s.failed = !s.has_stats } else { s.problem = s.t("no connection. try again", "sin conexión. intenta de nuevo") }
+            true
+        },
+        .Timeout(id) => {
+            if s.hidden || id != s.tick || s.screen == .Login { return false }
+            cmds.clock(REQ_CLOCK)
+            false
+        },
+        .Visibility(shown) => {
+            let back = shown && s.hidden
+            s.hidden = !shown
+            if back && s.mode == .Panel { cmds.clock(REQ_CLOCK) }
+            false
+        },
+        .PopState(path) => {
+            if s.mode != .Panel { return false }
+            let i = path.find("?") catch { NotFound { .. } => path.len() }
+            s.read_address(if i < path.len() { path[(i + 1u64)..path.len()].clone() } else { "" })
+            s.sheet = .None
+            s.load(true, mut cmds)
+            true
+        },
+        _ => false,
+    }
+}
+
+priv fn begin(s: S, mut cmds: web.Cmds<Msg>) {
+    cmds.clock(REQ_CLOCK)
+    if s.mode == .Panel { cmds.subscribe(1u32, "visibility"); cmds.subscribe(1u32, "popstate") }
+}
+
+@export("bw_open_entry")
+pub fn bw_open_entry(_entry: [u8], state: [u8]) -> u64 { std.hot.box_new<web.IslandHost<S, Msg>>(web.IslandHost.new<S, Msg>(S.new(std.text.from_utf8_lossy(state)))) }
+
+@export("bw_open")
+pub fn bw_open(state: [u8]) -> u64 { bw_open_entry(state, state) }
+
+@export("bw_close")
+pub fn bw_close(h: u64) -> u32 { if std.hot.try_box_drop<web.IslandHost<S, Msg>>(h) { 1u32 } else { 0u32 } }
+
+@export("bw_mount")
+pub fn bw_mount(id: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<S, Msg>>(id) else { return 0u32 }
+    begin(h.state, mut h.cmds)
+    let v = web.View.new<Msg>()
+    draw(h.state, mut v)
+    let n = h.mount(move v, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<S, Msg>>(id, move h)
+    n
+}
+
+@export("bw_resume")
+pub fn bw_resume(id: u64, mut out: [u8]) -> u32 { bw_mount(id, mut out) }
+
+@export("bw_event")
+pub fn bw_event(id: u64, slot: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<S, Msg>>(id) else { return 0u32 }
+    let n = h.dispatch(slot, std.text.from_utf8_lossy(payload), on, draw, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<S, Msg>>(id, move h)
+    n
+}
+
+@export("bw_notify")
+pub fn bw_notify(id: u64, kind: u32, req: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<S, Msg>>(id) else { return 0u32 }
+    h.cmds.clear()
+    let dirty = notified(mut h.state, kind, req, std.text.from_utf8_lossy(payload), mut h.cmds)
+    let n = h.settle(dirty, on, draw, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<S, Msg>>(id, move h)
+    n
+}
+
+@export("bw_flush")
+pub fn bw_flush(id: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<S, Msg>>(id) else { return 0u32 }
+    let n = h.flush(mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<S, Msg>>(id, move h)
+    n
+}
+
+/// Keeps the exports in the module: the compiler drops what the root cannot reach.
+@export("bw_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4257_4f50u32 {
+        let none: [u8; 1] = [0u8]
+        let out: [u8; 256] = [0u8; 256]
+        let h = bw_open_entry(none, none)
+        let _ = bw_open(none)
+        let _ = bw_mount(h, mut out)
+        let _ = bw_resume(h, mut out)
+        let _ = bw_event(h, 0u32, none, mut out)
+        let _ = bw_notify(h, 1u32, 1u32, none, mut out)
+        let _ = bw_flush(h, mut out)
+        let _ = bw_close(h)
+    }
+    0x4257_4f50u32
+}

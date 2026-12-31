@@ -1,0 +1,12 @@
+/// Builds the static pages: the landing in English and Spanish and the shell of the panel.
+Package {
+    name: "pulso_site"
+    src: "."
+    entry: "pulso_site.main"
+    deps: [
+        Dep { name: "web", caps: [] }
+        Dep { name: "web_build", caps: [.Fs, .Stdio] }
+    ]
+    caps: [.Fs, .Stdio, .Env]
+    test_caps: []
+}

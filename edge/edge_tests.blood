@@ -1,0 +1,99 @@
+namespace pulso_edge
+
+priv fn request(method: str, path: str, headers: [(str, str)], body: str) -> web.WorkerReq {
+    let q = after(path, "?")
+    let raw = "$method\nhttps://pulso.test$path\npulso.test\n${before(path, "?")}\n${if path.contains("?") { q } else { "" }}\npulso.test\n0\n"
+    for i in 0u64..headers.len() { raw.push("${headers[i].0}: ${headers[i].1}\n") }
+    raw.push("\n$body")
+    web.WorkerReq.parse(raw)
+}
+
+priv const CHROME: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+
+test "SHA-256 matches the published vectors" {
+    assert sha256("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+}
+
+test "Every way of typing a site gives the same host" {
+    for s in ["example.com", " https://www.Example.com/shop?x=1 ", "EXAMPLE.com:8080", "http://example.com#top"] { assert host_of(s) == "example.com" }
+    for s in ["", "example", "exa mple.com", "a..b", ".com", "x'--.com", "ñ.com"] { assert host_of(s) == "" }
+    assert host_of("localhost:4410") == "localhost"
+}
+
+test "Browsers, systems and devices" {
+    assert client_of(CHROME, 1400u32) == Client { browser: "Chrome", os: "Windows", device: "desktop" }
+    assert client_of("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", 390u32) == Client { browser: "Safari", os: "iOS", device: "mobile" }
+    assert client_of("Mozilla/5.0 (Linux; Android 15; SM-X910) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/27.0 Chrome/125.0.0.0 Safari/537.36", 1200u32) == Client { browser: "Samsung Internet", os: "Android", device: "tablet" }
+    assert client_of("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0", 1400u32).browser == "Edge"
+    assert is_bot("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)")
+    assert is_bot("curl/8.9.1") && is_bot("")
+    assert !is_bot(CHROME)
+}
+
+test "Referrers become readable sources and moving inside the site is not one" {
+    assert referral("https://www.google.com.co/search?q=secret", "a.com").0 == "Google"
+    assert referral("https://gemini.google.com/app", "a.com").0 == "Gemini"
+    assert referral("android-app://com.google.android.gm/", "a.com").0 == "Google"
+    assert referral("https://t.co/abc", "a.com").1 == "t.co/abc"
+    assert referral("https://blog.dev/post?token=1#x", "a.com").1 == "blog.dev/post"
+    assert referral("https://notgoogle.dev/", "a.com").0 == "notgoogle.dev"
+    assert referral("https://www.a.com/pricing", "a.com").0 == ""
+    assert referral("https://shop.a.com/", "a.com").0 == ""
+    assert referral("", "a.com").0 == ""
+}
+
+test "Query strings decode, and broken ones do not trap" {
+    assert param("a=1&site=caf%C3%A9+x&b=", "site") == "café x"
+    assert param("a=1", "site") == ""
+    for s in ["%", "%4", "%zz", "a%", "%C3"] { let _ = decode(s, true) }
+    assert has_param("source=&x=1", "source") && !has_param("x=1", "source")
+    assert clip("añb", 2u64) == "a"
+}
+
+test "A beat must match the page that sends it" {
+    let good = "{\"k\":\"v\",\"h\":\"www.a.com\",\"u\":\"/es/\",\"q\":\"\",\"r\":\"\",\"w\":1200,\"n\":\"\",\"p\":\"\"}"
+    let ok = beat_of(request("POST", "/b", [("origin", "https://a.com")], good))
+    assert ok is .Some(b) && b.h == "a.com" && b.u == "/es"
+    assert beat_of(request("POST", "/b", [("origin", "null")], good)) is .Some(_)
+    assert beat_of(request("POST", "/b", [("origin", "https://evil.com")], good)) is .None
+    assert beat_of(request("POST", "/b", [], "{}")) is .None
+    assert beat_of(request("POST", "/b", [], "nonsense")) is .None
+}
+
+test "The visitor code changes with the day, the site and the address, and hides them" {
+    let a = request("POST", "/b", [("x-pulso-ip", "1.2.3.4"), ("user-agent", CHROME)], "")
+    let b = request("POST", "/b", [("x-pulso-ip", "1.2.3.5"), ("user-agent", CHROME)], "")
+    assert visitor_of(a, 1, "s1") == visitor_of(a, 1, "s1")
+    assert visitor_of(a, 1, "s1") != visitor_of(b, 1, "s1")
+    assert visitor_of(a, 1, "s1") != visitor_of(a, 2, "s1")
+    assert visitor_of(a, 1, "s1") != visitor_of(a, 1, "s2")
+    assert visitor_of(a, 1, "s1").len() == 16u64
+}
+
+test "Text never becomes part of a statement" {
+    let r = request("POST", "/b", [("x-pulso-now", "1000000"), ("user-agent", CHROME)], "")
+    let evil = "/x'); DROP TABLE visits;--"
+    let beat = Beat { k: "v", h: "a.com", u: evil, q: "utm_source=%27%22%3B--", r: "", w: 0u32, n: "", p: "" }
+    let sent = web.WorkerAction.encode(store(r, beat, 1, "s", 2u32))
+    let from: u64 = 0
+    while sent.contains("\"q\":") && from < sent.len() {
+        let at = sent.find_from("\"q\":", from) catch { NotFound { .. } => break }
+        let end = sent.find_from(",\"p\":", at) catch { NotFound { .. } => break }
+        assert !sent[at..end].contains("DROP")
+        from = end
+    }
+    assert from > 0u64 && sent.contains("DROP TABLE")
+    let asked = web.WorkerAction.encode(stats_query(Range.parse("from=1;DROP&by=x'&country=C'O", 1000000), 1, 1000000, 2u32))
+    assert !asked.contains("DROP") && !asked.contains("v.country='")
+}
+
+test "The key opens the panel and nothing else does" {
+    let with_key = [("x-pulso-key", "k1"), ("authorization", "Bearer k1")]
+    assert has_key(request("GET", "/api/sites", with_key, ""))
+    assert !has_key(request("GET", "/api/sites", [("x-pulso-key", "k1"), ("authorization", "Bearer k2")], ""))
+    assert !has_key(request("GET", "/api/sites", [("x-pulso-key", ""), ("authorization", "Bearer ")], ""))
+    assert session_of(request("GET", "/", [("cookie", "a=1; __Host-pulso=abc")], "")) == sha256("abc")
+    assert !same_origin(request("POST", "/", [("origin", "https://linkpeek.test")], ""))
+}

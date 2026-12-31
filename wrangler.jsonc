@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "pulso",
+  "main": "edge/entry.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "pulso.nicodelatam.com", "custom_domain": true }],
+  "vars": { "CANONICAL_HOST": "pulso.nicodelatam.com", "LANDING": "1" },
+  "assets": {
+    "directory": "dist",
+    "binding": "ASSETS",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page",
+    "run_worker_first": ["/", "/index.html", "/es", "/es/*", "/panel", "/panel/*", "/b", "/api/*"]
+  },
+  "d1_databases": [{ "binding": "DB", "database_name": "pulso", "database_id": "af1ae4c7-83e2-4675-ace7-153d7bf2bfa9", "migrations_dir": "migrations" }],
+  "ratelimits": [
+    { "name": "BEATS", "namespace_id": "4401", "simple": { "limit": 200, "period": 60 } },
+    { "name": "LOGINS", "namespace_id": "4402", "simple": { "limit": 10, "period": 60 } }
+  ],
+  // Request logs would keep the visitor's address: only errors and messages are stored.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } }
+}

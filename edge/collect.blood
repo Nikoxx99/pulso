@@ -1,0 +1,115 @@
+/// `POST /b`: one page view, event or goodbye. The address is used to compute the visitor code and is never stored.
+namespace pulso_edge
+
+/// What the tracker sends. `k` is `v` (view), `e` (event) or `l` (left the page).
+@derive(std.Json)
+pub struct Beat {
+    k: str
+    h: str
+    u: str
+    q: str
+    r: str
+    w: u32
+    n: str
+    p: str
+}
+
+@derive(std.Json)
+priv struct IdRow { id: i64 }
+@derive(std.Json)
+priv struct SaltRow { salt: str }
+@derive(std.Json)
+priv struct KeyRows { site: Vec<IdRow>, make: Vec<IdRow>, clean: Vec<IdRow>, salt: Vec<SaltRow> }
+
+/// Minutes without activity that close a visit.
+priv const VISIT_SECONDS: i64 = 1800
+/// Codes change at 08:00 UTC, when the Americas sleep, so fewer visits are split in two.
+priv const DAY_SHIFT: i64 = 28800
+
+pub fn trusted(r: web.WorkerReq, name: str) -> str { r.header(name) ?? "" }
+pub fn now_of(r: web.WorkerReq) -> i64 { int(trusted(r, "x-pulso-now")) }
+
+/// Site id and salt of the day. Creates the salt when the day starts and deletes the previous one.
+pub fn keys_query(host: str, now: i64, step: u32) -> web.WorkerAction {
+    let day = (now - DAY_SHIFT) / 86400
+    let b = Batch.new()
+    b.add("site", "SELECT id FROM sites WHERE host=?1", [host.clone()])
+    b.add("make", "INSERT OR IGNORE INTO salts (day, salt) VALUES ($day, lower(hex(randomblob(32))))", [])
+    b.add("clean", "DELETE FROM salts WHERE day<$day", [])
+    b.add("salt", "SELECT salt FROM salts WHERE day=$day", [])
+    b.query(step, 60u32)
+}
+
+/// `(site id, salt)`; the id is 0 when the site is not registered.
+pub fn keys_of(body: str) -> Option<(i64, str)> {
+    let k = try { std.json.decode<KeyRows>(body)? } catch { _ => return .None }
+    if k.salt.len() == 0u64 { return .None }
+    .Some((if k.site.len() > 0u64 { k.site[0].id } else { 0 }, k.salt[0].salt.clone()))
+}
+
+pub fn visitor_of(r: web.WorkerReq, site: i64, salt: str) -> str {
+    let code = sha256("$salt|$site|${trusted(r, "x-pulso-ip")}|${r.header("user-agent") ?? ""}")
+    code[0u64..16u64].clone()
+}
+
+pub fn country_of(r: web.WorkerReq) -> str {
+    let c = trusted(r, "x-pulso-country")
+    if c.len() == 2u64 && c != "XX" && c != "T1" { c } else { "" }
+}
+
+pub fn path_of(typed: str) -> str {
+    let p = clip(before(before(typed, "?"), "#"), 300u64)
+    while p.len() > 1u64 && p.ends_with("/") { p = p[0u64..(p.len() - 1u64)].clone() }
+    p
+}
+
+/// The beat, or nothing when it is malformed, comes from a bot or claims to be another site.
+pub fn beat_of(r: web.WorkerReq) -> Option<Beat> {
+    let b = try { std.json.decode<Beat>(r.body)? } catch { _ => return .None }
+    if b.k != "v" && b.k != "e" && b.k != "l" { return .None }
+    if b.k == "e" && b.n.trim().is_empty() { return .None }
+    if !b.u.starts_with("/") { return .None }
+    b.h = host_of(b.h)
+    if b.h.is_empty() { return .None }
+    let origin = r.header("origin") ?? ""
+    if !origin.is_empty() && origin != "null" && host_of(origin) != b.h { return .None }
+    b.u = path_of(b.u)
+    b.n = clip(b.n.trim(), 60u64)
+    if b.p.len() > 500u64 { b.p = "" }
+    .Some(move b)
+}
+
+priv const OPEN: str = "SELECT id FROM visits WHERE visitor=?1 AND last>"
+
+pub fn store(r: web.WorkerReq, b: Beat, site: i64, salt: str, step: u32) -> web.WorkerAction {
+    let now = now_of(r)
+    let who = visitor_of(r, site, salt)
+    let open = "$OPEN${now - VISIT_SECONDS} ORDER BY last DESC LIMIT 1"
+    let q = Batch.new()
+    if b.k == "l" {
+        q.add("visit", "UPDATE visits SET last=$now WHERE id=($open)", [who.clone()])
+        return q.query(step, 0u32)
+    }
+    let view = b.k == "v"
+    if view { q.add("visit", "UPDATE visits SET last=$now, views=views+1, exit=?2 WHERE id=($open)", [who.clone(), b.u.clone()]) }
+    else { q.add("visit", "UPDATE visits SET last=$now, events=events+1 WHERE id=($open)", [who.clone()]) }
+
+    let c = client_of(r.header("user-agent") ?? "", b.w)
+    let (found, referrer) = referral(b.r, b.h)
+    let tagged = param(b.q, "utm_source")
+    if tagged.is_empty() { tagged = param(b.q, "ref") }
+    let source = if tagged.is_empty() { found } else if tagged.contains(".") { source_of(lower(tagged)) } else { tagged }
+    let counts = if view { "1, 0" } else { "0, 1" }
+    q.add(
+        "open",
+        "INSERT INTO visits (site, visitor, start, last, views, events, entry, exit, source, referrer, medium, campaign, country, device, browser, os) SELECT $site, ?1, $now, $now, $counts, ?2, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 WHERE NOT EXISTS ($open)",
+        [who.clone(), b.u.clone(), clip(source, 80u64), referrer, clip(param(b.q, "utm_medium"), 80u64), clip(param(b.q, "utm_campaign"), 80u64), country_of(r), c.device, c.browser, c.os],
+    )
+    // Details that are not a flat JSON object are dropped, so the panel can always read them.
+    q.add(
+        "hit",
+        "INSERT INTO hits (site, visit, ts, path, name, props) SELECT $site, id, $now, ?2, ?3, CASE WHEN json_valid(?4) AND json_type(CASE WHEN json_valid(?4) THEN ?4 ELSE 'null' END)='object' THEN ?4 ELSE '' END FROM ($open)",
+        [who.clone(), b.u.clone(), if view { "" } else { b.n.clone() }, b.p.clone()],
+    )
+    q.query(step, 0u32)
+}

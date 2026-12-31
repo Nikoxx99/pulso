@@ -1,0 +1,82 @@
+/// Calendar and number formats, in English and Spanish.
+namespace pulso_panel
+
+pub const DAY: i64 = 86400
+
+/// Year, month (0 to 11) and day of a day number counted from 1970.
+pub fn civil(day: i64) -> (i64, i64, i64) {
+    let z = day + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let m = if mp < 10 { mp + 2 } else { mp - 10 }
+    (yoe + era * 400 + (if m <= 1 { 1 } else { 0 }), m, doy - (153 * mp + 2) / 5 + 1)
+}
+
+/// Day number of the first of a month counted from year 0.
+pub fn month_start(month: i64) -> i64 {
+    let y = month / 12
+    let m = month % 12
+    let yy = if m <= 1 { y - 1 } else { y }
+    let mp = if m >= 2 { m - 2 } else { m + 10 }
+    let era = yy / 400
+    let yoe = yy - era * 400
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * mp + 2) / 5 - 719468
+}
+
+pub fn month_of(day: i64) -> i64 {
+    let (y, m, _) = civil(day)
+    y * 12 + m
+}
+
+pub fn month_name(m: i64, es: bool) -> str {
+    let all = if es { "eneFebmarAbrmayJunjulAgosepOctnovDic" } else { "JanFebMarAprMayJunJulAugSepOctNovDec" }
+    let at = (m * 3).to_u64()
+    let s = all[at..(at + 3u64)].clone()
+    if es { lowered(s) } else { s }
+}
+
+pub fn lowered(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() { let c = s.byte(i); out.push_byte(if c >= 'A' && c <= 'Z' { c + 32u8 } else { c }) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Label of an hour, day or month number.
+pub fn bucket_name(by: u8, n: i64, es: bool) -> str {
+    match by {
+        0 => { let h = n % 24; if h < 10 { "0$h:00" } else { "$h:00" } },
+        1 => { let (_, m, d) = civil(n); if es { "$d ${month_name(m, true)}" } else { "${month_name(m, false)} $d" } },
+        _ => "${month_name(n % 12, es)} ${n / 12}",
+    }
+}
+
+/// 12,345 in English and 12.345 in Spanish.
+pub fn number(n: i64, es: bool) -> str {
+    let s = "$n"
+    let out = ""
+    for i in 0u64..s.len() {
+        if i > 0u64 && (s.len() - i) % 3u64 == 0u64 { out.push(if es { "." } else { "," }) }
+        out.push(s[i..(i + 1u64)].clone())
+    }
+    out
+}
+
+pub fn span(seconds: i64) -> str {
+    if seconds < 60 { "${seconds}s" } else if seconds < 3600 { "${seconds / 60}m ${seconds % 60}s" } else { "${seconds / 3600}h ${seconds % 3600 / 60}m" }
+}
+
+pub fn percent(part: i64, whole: i64) -> i64 { if whole <= 0 { 0 } else { (part * 100 + whole / 2) / whole } }
+
+/// A round top for the scale: 1, 2 or 5 followed by zeros, and always even so the middle line is whole.
+pub fn scale_top(max: i64) -> i64 {
+    if max <= 2 { return 2 }
+    let p: i64 = 1
+    while true {
+        for k in [2i64, 4i64, 6i64, 10i64] { if k * p >= max { return k * p } }
+        p = p * 10
+    }
+    max
+}

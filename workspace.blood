@@ -1,0 +1,4 @@
+Workspace {
+    members: ["vendor/blood-web/pkg/web", "vendor/blood-web/pkg/web_build", "edge", "panel", "site"]
+    default: ["edge"]
+}

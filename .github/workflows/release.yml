@@ -1,0 +1,30 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/blood
+      - run: pnpm test
+      - run: pnpm build
+        env:
+          PANEL_ONLY: "1"
+      - name: Publish pulso.tar.gz
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/pack.sh
+          gh release create "$GITHUB_REF_NAME" pulso.tar.gz --generate-notes

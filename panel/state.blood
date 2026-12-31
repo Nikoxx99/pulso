@@ -1,0 +1,205 @@
+/// State of the panel, its messages and what it asks the server.
+namespace pulso_panel
+
+pub struct Filter { kind: str, value: str }
+
+@derive(Copy, Eq)
+pub enum Mode { Panel, Demo, Visit }
+@derive(Copy, Eq)
+pub enum Screen { Waiting, Login, Sites, Site }
+@derive(Copy, Eq)
+pub enum Sheet { None, Snippet, Settings }
+
+@derive(Copy)
+pub enum Msg {
+    Key
+    Login
+    Logout
+    Home
+    Open(u32)
+    Host
+    Add
+    Period(u8)
+    Metric(u8)
+    Tab(u8, u8)
+    More(u8)
+    Pick(u8, u32)
+    Unpick(u32)
+    Hover(u32)
+    Leave
+    Sheet(Sheet)
+    Public
+    Confirm
+    Delete
+    Retry
+    Reload
+}
+
+/// `by`: 0 hours, 1 days, 2 months.
+@derive(Copy)
+pub struct Range { from: i64, to: i64, by: u8 }
+
+pub const PERIODS: [str; 5] = ["today", "7d", "30d", "90d", "12m"]
+/// Requests. Statistics start at `REQ_STATS` and grow, so a late answer is recognised.
+pub const REQ_CLOCK: u32 = 1
+pub const REQ_LOGIN: u32 = 2
+pub const REQ_LOGOUT: u32 = 3
+pub const REQ_SITES: u32 = 4
+pub const REQ_ADD: u32 = 5
+pub const REQ_PUBLIC: u32 = 6
+pub const REQ_DELETE: u32 = 7
+pub const REQ_ME: u32 = 8
+pub const REQ_STATS: u32 = 100
+/// Refresh timers also grow: only the newest one counts.
+pub const REQ_TICK: u32 = 1000000
+
+pub struct S {
+    mode: Mode
+    es: bool
+    screen: Screen
+    now: i64
+    offset: i64
+    origin: str
+    key: str
+    host_typed: str
+    confirm: str
+    /// Message under the form in use, or the reason why the data did not load.
+    problem: str
+    busy: bool
+    owner: bool
+    sites: Sites
+    site: str
+    public: bool
+    period: u8
+    metric: u8
+    filters: Vec<Filter>
+    stats: Stats
+    has_stats: bool
+    failed: bool
+    serial: u32
+    tick: u32
+    hover: i64
+    tabs: [u8; 5]
+    open: [bool; 5]
+    sheet: Sheet
+    hidden: bool
+    visits: Vec<Visit>
+    me: Option<Me>
+}
+
+pub fn S.new(state: str) -> S {
+    let mode = if state.starts_with("demo") { Mode.Demo } else if state.starts_with("visit") { Mode.Visit } else { Mode.Panel }
+    S {
+        mode, es: state.ends_with("es"), screen: .Waiting, now: 0, offset: 0, origin: "", key: "", host_typed: "", confirm: "", problem: "",
+        busy: false, owner: false, sites: Sites { sites: [], days: [] }, site: "", public: false, period: 2, metric: 0, filters: [],
+        stats: Stats.empty(), has_stats: false, failed: false, serial: REQ_STATS, tick: REQ_TICK, hover: -1, tabs: [0u8; 5], open: [false; 5], sheet: .None,
+        hidden: false, visits: [], me: .None,
+    }
+}
+
+pub fn S.t(s: S, en: str, es: str) -> str { if s.es { es.clone() } else { en.clone() } }
+
+pub fn bucket_at(by: u8, local: i64) -> i64 { match by { 0 => local / 3600, 1 => local / DAY, _ => month_of(local / DAY) } }
+
+pub fn range_of(period: u8, now: i64, offset: i64) -> Range {
+    let today = (now + offset * 60) / DAY
+    let day: i64 = match period { 0 => today, 1 => today - 6, 2 => today - 29, 3 => today - 89, _ => month_start(month_of(today) - 11) }
+    Range { from: day * DAY - offset * 60, to: now + 1, by: match period { 0 => 0, 4 => 2, _ => 1 } }
+}
+
+pub fn S.range(s: S) -> Range { range_of(s.period, s.now, s.offset) }
+
+/// Every hour, day or month of the period, with zeros where nothing happened.
+pub fn S.points(s: S) -> Vec<Point> {
+    let r = s.range()
+    let first = bucket_at(r.by, r.from + s.offset * 60)
+    let last = if r.by == 0u8 { first + 23 } else { bucket_at(r.by, s.now + s.offset * 60) }
+    let out: Vec<Point> = []
+    let k: u64 = 0
+    for b in first..(last + 1) {
+        while k < s.stats.series.len() && s.stats.series[k].bucket < b { k += 1u64 }
+        if k < s.stats.series.len() && s.stats.series[k].bucket == b { out.push(s.stats.series[k]) }
+        else { out.push(Point { bucket: b, visitors: 0, visits: 0, views: 0 }) }
+    }
+    move out
+}
+
+pub fn escape(s: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = ""
+    for i in 0u64..s.len() {
+        let c = s.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '/' { out.push_byte(c) }
+        else { out.push_byte('%'); out.push_byte(hex.byte((c >> 4u8).to_u64())); out.push_byte(hex.byte((c & 15u8).to_u64())) }
+    }
+    out
+}
+
+pub fn unescape(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '%' && i + 2u64 < s.len() + 0u64 || s.byte(i) == '%' && i + 3u64 == s.len() {
+            out.push_byte(nibble(s.byte(i + 1u64)) * 16u8 + nibble(s.byte(i + 2u64)))
+            i += 3u64
+        } else { out.push_byte(if s.byte(i) == '+' { ' ' } else { s.byte(i) }); i += 1u64 }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+priv fn nibble(c: u8) -> u8 { if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10u8 } else if c >= 'A' && c <= 'F' { c - 'A' + 10u8 } else { 0u8 } }
+
+priv fn S.filter_query(s: S) -> str {
+    let q = ""
+    for i in 0u64..s.filters.len() { q.push("&${s.filters[i].kind}=${escape(s.filters[i].value)}") }
+    q
+}
+
+/// Reads `site`, `period` and the filters from the address.
+pub fn S.read_address(mut s: S, query: str) {
+    s.site = ""
+    s.filters = []
+    s.period = 2
+    for p in query.split("&") {
+        let i = p.find("=") catch { NotFound { .. } => continue }
+        let name = p[0u64..i].clone()
+        let value = unescape(p[(i + 1u64)..p.len()].clone())
+        if name == "site" { s.site = value }
+        else if name == "period" { for k in 0u64..PERIODS.len() { if PERIODS[k] == value { s.period = k.to_u8() } } }
+        else if is_filter(name) { s.filters.push(Filter { kind: name, value }) }
+    }
+    s.screen = if s.site.is_empty() { .Sites } else { .Site }
+}
+
+pub fn S.address(s: S) -> str {
+    let base = if s.es { "/es/panel/" } else { "/panel/" }
+    if s.screen != .Site { base } else { "$base?site=${escape(s.site)}&period=${PERIODS[s.period.to_u64()]}${s.filter_query()}" }
+}
+
+/// Asks for what the current screen shows. `fresh` forgets the previous numbers.
+pub fn S.load(mut s: S, fresh: bool, mut cmds: web.Cmds<Msg>) {
+    if fresh { s.has_stats = false; s.failed = false }
+    if s.mode == .Demo {
+        s.stats = demo_stats(s.visits, s.range(), s.filters, s.offset)
+        s.has_stats = true
+        return
+    }
+    if s.screen == .Sites { cmds.fetch_get(REQ_SITES, "/api/sites?offset=${s.offset}"); return }
+    let r = s.range()
+    s.serial += 1u32
+    s.busy = true
+    let by = match r.by { 0 => "hour", 1 => "day", _ => "month" }
+    cmds.fetch_get(s.serial, "/api/stats?site=${escape(s.site)}&from=${r.from}&to=${r.to}&offset=${s.offset}&by=$by${s.filter_query()}")
+}
+
+/// After choosing something: new address and new data.
+pub fn S.go(mut s: S, push: bool, mut cmds: web.Cmds<Msg>) {
+    s.hover = -1
+    s.problem = ""
+    if s.mode == .Panel { if push { cmds.push_state(s.address()) } else { cmds.replace_state(s.address()) } }
+    s.load(false, mut cmds)
+}
+
+pub fn S.snippet(s: S) -> str { "<script defer src=\"${s.origin}/p.js\"></script>" }
+
+/// The script is not sending anything yet.
+pub fn S.is_new(s: S) -> bool { s.screen == .Site && s.has_stats && s.stats.first.len() > 0u64 && s.stats.first[0].ts == 0 }

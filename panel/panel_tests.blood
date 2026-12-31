@@ -1,0 +1,68 @@
+namespace pulso_panel
+
+test "Dates" {
+    assert civil(0) == (1970, 0, 1)
+    assert civil(20453) == (2025, 11, 31)
+    assert civil(19782) == (2024, 1, 29)
+    for m in 23640i64..24400i64 {
+        let (y, mm, d) = civil(month_start(m))
+        assert y * 12 + mm == m && d == 1
+    }
+    assert bucket_name(1, 20453, false) == "Dec 31" && bucket_name(1, 20453, true) == "31 dic"
+    assert bucket_name(0, 20453 * 24 + 9, true) == "09:00"
+    assert bucket_name(2, 2025 * 12, false) == "Jan 2025"
+}
+
+test "Numbers" {
+    assert number(1234567, false) == "1,234,567" && number(1234, true) == "1.234" && number(999, true) == "999"
+    assert span(59) == "59s" && span(125) == "2m 5s" && span(3700) == "1h 1m"
+    assert percent(1, 3) == 33 && percent(5, 0) == 0
+    for n in 0i64..5000i64 { let t = scale_top(n); assert t >= n && t % 2 == 0 && t > 0 }
+}
+
+test "A period starts at local midnight and has every bucket" {
+    let now: i64 = 1767225600 + 3 * 3600
+    for offset in [0i64, -300i64, 330i64] {
+        for (p, n) in [(1u8, 7u64), (2u8, 30u64), (3u8, 90u64), (4u8, 12u64), (0u8, 24u64)] {
+            let s = S.new("panel|es")
+            s.now = now
+            s.offset = offset
+            s.period = p
+            assert (s.range().from + offset * 60) % DAY == 0
+            assert s.points().len() == n
+        }
+    }
+}
+
+test "The address keeps the site, the period and the filters" {
+    let s = S.new("panel|es")
+    s.read_address("site=a.com&period=7d&source=&page=/caf%C3%A9%20x&evil=1&entry=100%")
+    assert s.site == "a.com" && s.period == 1u8 && s.filters.len() == 3u64 && s.screen == .Site
+    assert s.filters[1].value == "/café x"
+    let again = S.new("panel|es")
+    let a = s.address()
+    again.read_address(a[(a.find("?")? + 1u64)..a.len()].clone())
+    assert again.address() == a
+    s.read_address("")
+    assert s.screen == .Sites && s.address() == "/es/panel/"
+}
+
+test "The demo adds up and filtering never grows it" {
+    let now: i64 = 1767225600
+    let all = demo_visits(now, -300)
+    let r = range_of(2u8, now, -300)
+    let none: Vec<Filter> = []
+    let s = demo_stats(all, r, none, -300)
+    let seen: i64 = 0
+    for i in 0u64..s.series.len() { seen += s.series[i].visits }
+    assert s.totals[0].visits == seen && seen > 300
+    assert s.totals[0].visitors <= seen && s.previous[0].visits > 0
+    let only = demo_stats(all, r, [Filter { kind: "source", value: "Google" }], -300)
+    assert only.totals[0].visits < seen && only.sources.len() == 1u64
+    assert only.totals[0].visits == only.sources[0].count
+}
+
+test "Countries have names in both languages" {
+    assert country_name("CO", true) == "Colombia" && country_name("DE", true) == "Alemania" && country_name("DE", false) == "Germany"
+    assert country_name("ZZ", false) == "ZZ"
+}

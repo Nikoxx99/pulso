@@ -1,0 +1,10 @@
+/// The panel, its demo and the "your visit" card: one wasm module for the three.
+Package {
+    name: "pulso_panel"
+    src: "."
+    entry: "pulso_panel.root"
+    deps: [Dep { name: "web", caps: [] }]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bw_*"] }
+}
